@@ -277,6 +277,25 @@ async function monitorLibraryDeployment(project, jobId) {
   showPushResults(result.push_results);
 }
 
+// A deploy runs on the server whatever the page does. A page that was left or reloaded during one picks it up again here: the
+// server names the job still running (or finished unseen) and the page shows progress and the result as if it had never left.
+async function resumeRunningImport() {
+  let current;
+  try {
+    const resp = await fetch("/project/import-jobs/current", { cache: "no-store" });
+    if (!resp.ok) return;
+    current = await resp.json();
+  } catch (error) {
+    return; // a status that cannot be read is not worth an error on every page load
+  }
+  if (!current || !current.job_id || watchedImportJobs.has(current.job_id)) return;
+  try {
+    await monitorLibraryDeployment({ name: current.label || "project" }, current.job_id);
+  } catch (error) {
+    setMenubarMessage(`The deployment status could not be read: ${error.message}`, { error: true });
+  }
+}
+
 // The project's saved device configs are pushed automatically after a deploy
 // or resume when its "push automatically" switch is on (server side).
 function pushHadFailures(results) {
@@ -413,7 +432,7 @@ async function resumePendingLibraryDeployment() {
     await showAlert(`Deployment could not resume after restart: ${error.message}`, {title:"Deploy project"});
   }
 }
-resumePendingLibraryDeployment();
+resumePendingLibraryDeployment().then(resumeRunningImport);
 
 // Warning banner > "Deploy project…": deploys the library project that is
 // selected for the active host but missing in GNS3 - the same job as

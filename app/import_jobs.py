@@ -53,6 +53,15 @@ class ImportJob:
     started_at: float = field(default_factory=time.time)
     # Target names not seen live yet at the last poll - the devices the deploy is still working on.
     pending: list[str] = field(default_factory=list)
+    # What the page calls it ("Deploying <label>…"), kept here so a page that was left and opened again can name the job.
+    label: str = ""
+    finished_at: float | None = None
+    # Set once a page has shown the end of the job; until then a page that opens later shows it (see current_job).
+    acknowledged: bool = False
+
+    def finish(self, status: str) -> None:
+        self.status = status
+        self.finished_at = time.time()
 
     @property
     def elapsed_seconds(self) -> int:
@@ -87,6 +96,27 @@ def peek_target_node_names(zip_bytes: bytes) -> set[str]:
 
 
 _MAX_FINISHED_JOBS = 50
+# A finished job nobody has acknowledged is still offered to a page that opens within this time.
+_UNACKNOWLEDGED_WINDOW_SECONDS = 3600
+
+
+def current_job(app: FastAPI) -> ImportJob | None:
+    """
+    The newest job a page that was left (or reloaded) during a deploy should pick up again: one that is still running, or
+    one that finished while no page was watching and has not been acknowledged yet. The job itself never depends on a page -
+    it runs on its own thread - so this is all a returning page needs to show progress and the result again.
+    """
+    jobs: dict[str, ImportJob] = getattr(app.state, "import_jobs", {})
+    for job in reversed(list(jobs.values())):
+        if job.status == "running":
+            return job
+        if (
+            not job.acknowledged
+            and job.finished_at is not None
+            and time.time() - job.finished_at < _UNACKNOWLEDGED_WINDOW_SECONDS
+        ):
+            return job
+    return None
 
 
 def _prune_finished(jobs: dict[str, ImportJob]) -> None:
@@ -103,9 +133,12 @@ def _prune_finished(jobs: dict[str, ImportJob]) -> None:
         del jobs[job_id]
 
 
-def create_job(app: FastAPI, target_names: set[str]) -> ImportJob:
+def create_job(app: FastAPI, target_names: set[str], label: str = "") -> ImportJob:
     job = ImportJob(
-        id=str(uuid.uuid4()), total=len(target_names), target_names=target_names
+        id=str(uuid.uuid4()),
+        total=len(target_names),
+        target_names=target_names,
+        label=label,
     )
     if not hasattr(app.state, "import_jobs"):
         app.state.import_jobs = {}
@@ -158,20 +191,20 @@ def run_import_job(app: FastAPI, job: ImportJob, zip_bytes: bytes) -> None:
                 audit.extend(result["push_results"])
         job.result = result
         job.completed = job.total
-        job.status = "done"
+        job.finish("done")
         logger.info(
             f"Import job {job.id} finished in {time.monotonic() - started:.1f}s: "
             f"{job.total} node(s) deployed"
         )
     except ValueError as exc:
-        job.status = "error"
         job.error = template_health.explain(str(exc))
         job.error_kind = "bad_bundle"
+        job.finish("error")
         logger.warning(f"Import job {job.id} rejected the bundle: {job.error}")
     except (RuntimeError, ConnectionError, TimeoutError) as exc:
-        job.status = "error"
         job.error = str(exc)
         job.error_kind = "deploy_failed"
+        job.finish("error")
         logger.error(
             f"Import job {job.id} failed after {time.monotonic() - started:.1f}s: "
             f"{type(exc).__name__}: {exc}"
@@ -179,7 +212,7 @@ def run_import_job(app: FastAPI, job: ImportJob, zip_bytes: bytes) -> None:
     except Exception as exc:
         job.error = f"Unexpected deployment failure ({type(exc).__name__}). Check the server logs."
         job.error_kind = "deploy_failed"
-        job.status = "error"
+        job.finish("error")
         logger.exception(f"Import job {job.id} failed unexpectedly")
 
 
@@ -231,9 +264,9 @@ def poll_progress(app: FastAPI, job: ImportJob) -> int:
     return job.completed
 
 
-def start_job(app: FastAPI, zip_bytes: bytes) -> ImportJob:
+def start_job(app: FastAPI, zip_bytes: bytes, label: str = "") -> ImportJob:
     target_names = peek_target_node_names(zip_bytes)
-    job = create_job(app, target_names)
+    job = create_job(app, target_names, label)
     thread = threading.Thread(
         target=run_import_job, args=(app, job, zip_bytes), daemon=True
     )

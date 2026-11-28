@@ -315,3 +315,60 @@ def test_elapsed_seconds_counts_from_the_start(app_state):
     job.started_at -= 90
 
     assert 90 <= job.elapsed_seconds < 95
+
+
+def _app_with_jobs(*jobs):
+    app = MagicMock()
+    app.state.import_jobs = {job.id: job for job in jobs}
+    return app
+
+
+def test_current_job_offers_the_running_job():
+    running = import_jobs.ImportJob(id="a", total=1, status="running", label="Office")
+    assert import_jobs.current_job(_app_with_jobs(running)) is running
+
+
+def test_current_job_offers_a_job_that_finished_unseen_until_it_is_acknowledged():
+    job = import_jobs.ImportJob(id="a", total=1, label="Office")
+    job.finish("done")
+    app = _app_with_jobs(job)
+    assert import_jobs.current_job(app) is job
+    job.acknowledged = True
+    assert import_jobs.current_job(app) is None
+
+
+def test_current_job_forgets_an_old_unacknowledged_job():
+    job = import_jobs.ImportJob(id="a", total=1)
+    job.finish("error")
+    job.finished_at = time.time() - import_jobs._UNACKNOWLEDGED_WINDOW_SECONDS - 1
+    assert import_jobs.current_job(_app_with_jobs(job)) is None
+
+
+def test_current_job_prefers_the_newest_job():
+    old = import_jobs.ImportJob(id="old", total=1, status="running")
+    new = import_jobs.ImportJob(id="new", total=1, status="running")
+    assert import_jobs.current_job(_app_with_jobs(old, new)) is new
+
+
+def test_current_job_is_none_without_jobs():
+    assert import_jobs.current_job(MagicMock(state=MagicMock(spec=[]))) is None
+
+
+def test_finish_sets_status_and_time():
+    job = import_jobs.ImportJob(id="a", total=1)
+    job.finish("error")
+    assert job.status == "error" and job.finished_at is not None
+
+
+def test_the_frontend_resumes_a_deploy_after_the_page_was_left():
+    from pathlib import Path
+
+    static = Path(__file__).resolve().parent.parent / "app" / "static"
+    projects = (static / "projects.js").read_text()
+    assert "/project/import-jobs/current" in projects
+    assert "resumePendingLibraryDeployment().then(resumeRunningImport)" in projects
+    for name in ("connection-settings-and-maintenance.js", "import-and-generate.js"):
+        assert "resumeRunningImport();" in (static / name).read_text()
+    # Only a poll that ended acknowledges, and a job the page already watches is not watched twice.
+    polling = (static / "import-and-generate.js").read_text()
+    assert "/acknowledge" in polling and "watchedImportJobs" in polling

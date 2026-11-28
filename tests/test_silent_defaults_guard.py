@@ -24,7 +24,9 @@ def _scripts() -> list[Path]:
 #   canvas-state.js: 4 - the template-service refresh loop (a failed request is simply asked again by the next attempt, and
 #   the health poll that follows decides), the Retry button's loadCanvas() (loadCanvas reports its own failure in the
 #   status bar), and the optional login hints of the note dialog (the note itself works without them).
-_EMPTY_CATCH_ALLOWED = {"canvas-state.js": 4}
+#   import-and-generate.js: 1 - the acknowledgement that a deploy's end was shown (pollImportJob): when it fails (a read-only
+#   user may not POST, the server is gone) the only effect is that the next page that opens is offered the result once more.
+_EMPTY_CATCH_ALLOWED = {"canvas-state.js": 4, "import-and-generate.js": 1}
 _EMPTY_CATCH = re.compile(
     r"\.catch\(\s*(?:\(\s*\w*\s*\)|\w+)?\s*=>\s*(?:\{\s*\}|undefined)\s*\)"
 )
@@ -43,8 +45,13 @@ def test_no_new_empty_catch_handlers_in_the_frontend():
 
 
 # Statements that send a request and drop the answer (file -> how many), all of them "POST /reload": the server
-# re-resolves its startup state, and the loadCanvas() right after reports whatever is still wrong.
-_UNCHECKED_FETCH_ALLOWED = {"canvas-state.js": 2, "projects.js": 2}
+# re-resolves its startup state, and the loadCanvas() right after reports whatever is still wrong. The one in
+# import-and-generate.js is the acknowledgement of a deploy's end (see the empty-catch note above): nothing depends on its answer.
+_UNCHECKED_FETCH_ALLOWED = {
+    "canvas-state.js": 2,
+    "import-and-generate.js": 1,
+    "projects.js": 2,
+}
 
 
 def _unchecked_fetches(text: str) -> list[int]:

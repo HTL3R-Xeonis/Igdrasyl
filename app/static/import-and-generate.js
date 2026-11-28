@@ -29,12 +29,22 @@ async function jobStatus(url) {
 // Resolves with the final job body either way ("done" or "error") -
 // callers branch on .status rather than this throwing, since a failed
 // import is an expected, handleable outcome, not a network exception.
+const watchedImportJobs = new Set(); // jobs this page is polling right now, so a returning page does not watch one twice
 async function pollImportJob(jobId) {
-  while (true) {
-    const body = await jobStatus(`/project/import/${jobId}`);
-    if (body.status !== "running") return body;
-    setMenubarProgress("Importing project…", body.completed, body.total, importProgressDetail(body));
-    await new Promise((resolve) => setTimeout(resolve, IMPORT_POLL_INTERVAL_MS));
+  watchedImportJobs.add(jobId);
+  try {
+    while (true) {
+      const body = await jobStatus(`/project/import/${jobId}`);
+      if (body.status !== "running") {
+        // The server keeps the end of a job for a page that opens later, until one has shown it (see resumeRunningImport).
+        fetch(`/project/import/${jobId}/acknowledge`, { method: "POST" }).catch(() => {});
+        return body;
+      }
+      setMenubarProgress("Importing project…", body.completed, body.total, importProgressDetail(body));
+      await new Promise((resolve) => setTimeout(resolve, IMPORT_POLL_INTERVAL_MS));
+    }
+  } finally {
+    watchedImportJobs.delete(jobId);
   }
 }
 
@@ -413,6 +423,7 @@ async function enterDesignMode() {
   } catch (err) {
     setWarningBanner(`Failed to load design sketch: ${err}`);
   }
+  resumeRunningImport();
 }
 
 const GENERATE_POLL_INTERVAL_MS = 1500;

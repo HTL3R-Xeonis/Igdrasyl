@@ -271,6 +271,7 @@ async function openLiveCanvas() {
   } catch (err) {
     setWarningBanner(`Failed to load: ${err}`, { retryable: true });
   }
+  resumeRunningImport();
 }
 
 // Gateway deployment: choosing another host only points this browser's session at it - nothing restarts.

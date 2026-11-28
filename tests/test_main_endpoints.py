@@ -619,6 +619,30 @@ def test_import_project_happy_path_returns_manifest_and_configs(
     assert result["manifest"]["format_version"] == 1
 
 
+def test_a_page_that_returns_finds_the_deploy_again(
+    client, app_state, temp_topology_file
+):
+    app_state.topology_backend = MagicMock()
+    app_state.import_jobs = {}  # earlier tests leave finished jobs behind
+    bundle = _valid_bundle(temp_topology_file.read_text())
+    assert client.get("/project/import-jobs/current").json() == {"job_id": None}
+
+    resp = client.post(
+        "/project/import",
+        files={"file": ("office.topoproj", bundle, "application/zip")},
+    )
+    job_id = resp.json()["job_id"]
+    _wait_for_import_job(client, job_id)
+
+    # The page was left before it saw the end: the server still offers the finished job, with the name it was started under.
+    current = client.get("/project/import-jobs/current").json()
+    assert current == {"job_id": job_id, "label": "office.topoproj", "status": "done"}
+
+    assert client.post(f"/project/import/{job_id}/acknowledge").status_code == 200
+    assert client.get("/project/import-jobs/current").json() == {"job_id": None}
+    assert client.post("/project/import/unknown/acknowledge").status_code == 404
+
+
 def test_import_project_does_not_auto_push_by_default(
     client, app_state, temp_topology_file
 ):

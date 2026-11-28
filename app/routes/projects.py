@@ -156,7 +156,7 @@ async def import_project(file: UploadFile) -> dict[str, Any]:
             409, "Select a project for this host before importing a deployment"
         )
     data = await file.read()
-    job = import_jobs.start_job(app, data)
+    job = import_jobs.start_job(app, data, label=file.filename or "project")
     return {"job_id": job.id, "total": job.total}
 
 
@@ -177,6 +177,31 @@ async def preview_project_import(file: UploadFile) -> dict[str, Any]:
         if Settings.INCREMENTAL_DEPLOY
         else [name for name in current if name not in names],
     }
+
+
+@app.get("/project/import-jobs/current")
+def current_import_job() -> dict[str, Any]:
+    """
+    The deploy/import a page that was left or reloaded meanwhile should pick up again: the one still running, or the one that
+    finished unseen (see import_jobs.current_job). The job runs on the server whatever the page does; this only tells a
+    returning page which job to poll. {"job_id": null} when there is none.
+    """
+    job = import_jobs.current_job(app)
+    if job is None:
+        return {"job_id": None}
+    return {"job_id": job.id, "label": job.label, "status": job.status}
+
+
+@app.post("/project/import/{job_id}/acknowledge")
+def acknowledge_import_job(job_id: str) -> dict[str, bool]:
+    """A page has shown the end of the job: it is not offered to pages that open later."""
+    jobs: dict[str, import_jobs.ImportJob] = getattr(app.state, "import_jobs", {})
+    job = jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, f"no import job {job_id!r}")
+    if job.status != "running":
+        job.acknowledged = True
+    return {"ok": True}
 
 
 @app.get("/project/import/{job_id}")
@@ -430,5 +455,5 @@ def deploy_library_project(project_id: str, filename: str):
         configs=saved["devices"],
         auto_config_push=saved["auto_push"],
     )
-    job = import_jobs.start_job(app, bundle)
+    job = import_jobs.start_job(app, bundle, label=preview["project"]["name"])
     return {"job_id": job.id, "total": job.total}
