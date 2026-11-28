@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from loguru import logger
 from src.connections.api_handler import APIHandler
 from src.graph.environment import normalize_template_name
 from src.settings import Settings
@@ -96,8 +97,10 @@ def _read_and_delete_guest_file(
     finally:
         try:
             file_manager.DeleteFileInGuest(vm, auth, guest_path)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(
+                f"Could not delete the transferred file {guest_path!r} in the guest: {exc}"
+            )
     return text[:_MAX_OUTPUT_CHARS]
 
 

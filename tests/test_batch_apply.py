@@ -115,3 +115,29 @@ def test_apply_diff_stops_at_the_first_failure(app_state):
         "error": "boom",
     }
     fake_add_node.assert_not_called()
+
+
+def test_apply_diff_carries_the_corrected_names_of_a_step(app_state):
+    diff = batch_apply.Diff(
+        added_nodes=[],
+        removed_nodes=[],
+        added_links=[("R1", "gi0/2", "SW1", "Ethernet2")],
+        removed_links=[],
+    )
+    with patch(
+        "app.topology_write.add_link",
+        return_value=["Node 'SW1' has no port named 'gi0/2', using port 'Ethernet2'"],
+    ):
+        results = batch_apply.apply_diff(app_state, diff)
+
+    assert results == [
+        {
+            "action": "add_link",
+            "target": "R1:gi0/2 <-> SW1:Ethernet2",
+            "ok": True,
+            "error": None,
+            "warnings": [
+                "Node 'SW1' has no port named 'gi0/2', using port 'Ethernet2'"
+            ],
+        }
+    ]

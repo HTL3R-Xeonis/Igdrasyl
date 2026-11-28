@@ -16,8 +16,10 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
+from loguru import logger
 from src.settings import Settings
 
 from app import settings_profiles
@@ -37,14 +39,63 @@ def _secret_path(filename: str) -> Path:
     return _secrets_dir() / f"{filename}.json"
 
 
+# filename -> what was wrong with that host's secrets file, until someone has been told (take_problem). Never holds a value.
+_problems: dict[str, str] = {}
+
+
+def take_problem(filename: str) -> str | None:
+    """What went wrong reading this host's secrets file (and where the file went), once - None if nothing."""
+    return _problems.pop(filename, None)
+
+
+def _report_unusable(path: Path, filename: str, what: str, *, move_aside: bool) -> None:
+    """
+    A secrets file that exists but cannot be used is not "no passwords": say so (log + take_problem for the startup/host
+    settings warning) and, when it is damaged rather than just unreadable, move it aside instead of leaving it where the
+    next save would overwrite it. Only the kind of failure is reported, never file content.
+    """
+    kept = "left in place"
+    if move_aside:
+        aside = path.with_name(
+            f"{path.name}.corrupt-{datetime.now().astimezone().strftime('%Y%m%d-%H%M%S')}"
+        )
+        try:
+            path.rename(aside)
+            kept = f"kept as {aside.name}"
+        except OSError as exc:
+            kept = f"could not be moved aside ({type(exc).__name__}) and will be overwritten by the next save"
+    problem = (
+        f"The stored passwords of host profile {filename!r} are unusable ({what}); file {kept}. "
+        f"The passwords of this host count as not set - enter them again in the host settings."
+    )
+    _problems[filename] = problem
+    logger.error(problem)
+
+
 def _read(filename: str) -> dict[str, str]:
+    path = _secret_path(filename)
     try:
-        data = json.loads(_secret_path(filename).read_text())
-    except (OSError, ValueError):
+        text = path.read_text()
+    except FileNotFoundError:
         return {}
-    if not isinstance(data, dict):
+    except OSError as exc:
+        _report_unusable(
+            path, filename, f"unreadable: {type(exc).__name__}", move_aside=False
+        )
         return {}
-    return {k: v for k, v in data.items() if k in SECRET_KEYS and isinstance(v, str)}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        _report_unusable(path, filename, "not valid JSON", move_aside=True)
+        return {}
+    if not isinstance(data, dict) or any(
+        key in data and not isinstance(data[key], str) for key in SECRET_KEYS
+    ):
+        _report_unusable(
+            path, filename, "not the expected key/value layout", move_aside=True
+        )
+        return {}
+    return {k: v for k, v in data.items() if k in SECRET_KEYS}
 
 
 def stored_value(filename: str, key: str) -> str | None:

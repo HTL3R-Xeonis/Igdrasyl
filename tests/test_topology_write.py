@@ -167,6 +167,42 @@ def test_add_node_runtime_error_maps_to_502(client, app_state, temp_topology_fil
     assert resp.status_code == 502
 
 
+def test_a_failed_change_restores_the_topology_file_and_keeps_the_original_error(
+    client, app_state, temp_topology_file
+):
+    before = temp_topology_file.read_text()
+    fake = MagicMock()
+
+    def touch_then_fail(*_args):
+        temp_topology_file.write_text("half written")
+        raise ValueError("deploy rejected")
+
+    fake.add_node.side_effect = touch_then_fail
+    app_state.topology_backend = fake
+
+    resp = client.post("/nodes", json={"name": "PC1", "role": "PC", "image": "VPCS"})
+
+    assert resp.status_code == 400 and "deploy rejected" in resp.json()["detail"]
+    assert temp_topology_file.read_text() == before
+
+
+def test_a_failed_restore_is_reported_not_hidden_behind_the_original_error(
+    client, app_state, temp_topology_file
+):
+    fake = MagicMock()
+    fake.add_node.side_effect = ValueError("deploy rejected")
+    app_state.topology_backend = fake
+
+    with patch("pathlib.Path.write_text", side_effect=OSError("disk full")):
+        resp = client.post(
+            "/nodes", json={"name": "PC1", "role": "PC", "image": "VPCS"}
+        )
+
+    assert resp.status_code == 502
+    detail = resp.json()["detail"]
+    assert "could not be restored" in detail and "disk full" in detail
+
+
 def test_remove_node_calls_backend_and_reloads_graph(
     client, app_state, temp_topology_file
 ):
@@ -622,3 +658,64 @@ def test_templates_have_no_warning_while_the_service_answers(client):
         body = client.get("/templates").json()
 
     assert "warnings" not in body
+
+
+# --- notes of the Builder about automatically corrected interface names -------------------------------------------------
+
+
+def test_builder_warnings_returns_the_notes_once_as_strings():
+    backend = MagicMock()
+    backend.take_warnings.return_value = ["R1: gi0/2 -> Ethernet2"]
+
+    assert topology_write.builder_warnings(backend) == ["R1: gi0/2 -> Ethernet2"]
+
+
+def test_builder_warnings_is_empty_for_a_builder_without_the_method():
+    class OldBackend:
+        pass
+
+    assert topology_write.builder_warnings(OldBackend()) == []
+
+
+def test_builder_warnings_does_not_fail_the_change_when_reading_them_fails():
+    backend = MagicMock()
+    backend.take_warnings.side_effect = RuntimeError("boom")
+
+    assert topology_write.builder_warnings(backend) == []
+
+
+def test_add_link_route_reports_the_corrected_names(
+    client, app_state, temp_topology_file
+):
+    fake = _FakeBackend()
+    fake.take_warnings = lambda: [
+        "Node 'SW1' has no port named 'gi0/1', using port 'Ethernet1'"
+    ]
+    app_state.topology_backend = fake
+
+    resp = client.post(
+        "/links",
+        json={"node1": "VM1", "if1": "eth0", "node2": "SW1", "if2": "Ethernet1"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "ok"
+    assert resp.json()["warnings"] == [
+        "Node 'SW1' has no port named 'gi0/1', using port 'Ethernet1'"
+    ]
+
+
+def test_add_link_route_has_no_warnings_key_when_nothing_was_corrected(
+    client, app_state, temp_topology_file
+):
+    fake = _FakeBackend()
+    fake.take_warnings = list
+    app_state.topology_backend = fake
+
+    resp = client.post(
+        "/links",
+        json={"node1": "VM1", "if1": "eth0", "node2": "SW1", "if2": "Ethernet1"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"status": "ok"}

@@ -251,8 +251,16 @@ def templates() -> dict[str, Any]:
         raise HTTPException(503, template_health.describe(exc)) from exc
 
 
+def _ok_with_warnings(warnings: list[str]) -> dict[str, Any]:
+    """{"status": "ok"}, plus "warnings" (what the Builder corrected on its own) only when there is something to tell."""
+    result: dict[str, Any] = {"status": "ok"}
+    if warnings:
+        result["warnings"] = warnings
+    return result
+
+
 @app.post("/nodes")
-def add_node(request: AddNodeRequest) -> dict[str, str]:
+def add_node(request: AddNodeRequest) -> dict[str, Any]:
     """
     Adds a node to the topology YAML and deploys it live. Slow (a real
     deploy call) and disruptive - briefly interrupts every already-
@@ -261,12 +269,14 @@ def add_node(request: AddNodeRequest) -> dict[str, str]:
     this with the user before calling here.
     """
     try:
-        topology_write.add_node(app, request.name, request.role, request.image)
+        warnings = topology_write.add_node(
+            app, request.name, request.role, request.image
+        )
     except ValueError as exc:
         raise HTTPException(400, template_health.explain(str(exc))) from exc
     except LIVE_WRITE_ERRORS as exc:
         raise HTTPException(502, str(exc)) from exc
-    return {"status": "ok"}
+    return _ok_with_warnings(warnings)
 
 
 @app.delete("/nodes/{name}")
@@ -281,17 +291,17 @@ def remove_node(name: str) -> dict[str, str]:
 
 
 @app.post("/links")
-def add_link(request: AddLinkRequest) -> dict[str, str]:
+def add_link(request: AddLinkRequest) -> dict[str, Any]:
     """Same deploy/disruption caveat as POST /nodes - see there."""
     try:
-        topology_write.add_link(
+        warnings = topology_write.add_link(
             app, request.node1, request.if1, request.node2, request.if2
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     except LIVE_WRITE_ERRORS as exc:
         raise HTTPException(502, str(exc)) from exc
-    return {"status": "ok"}
+    return _ok_with_warnings(warnings)
 
 
 @app.delete("/links/{node1}/{node2}")

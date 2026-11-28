@@ -50,9 +50,20 @@ def test_forgetting_a_never_assigned_profile_does_not_raise():
     backend_ports.forget_port("nothing-here.yml")
 
 
-def test_survives_a_corrupt_store_file(tmp_path, monkeypatch):
-    path = tmp_path / "ports.json"
-    path.write_text("not json at all")
-    monkeypatch.setenv(backend_ports._PORTS_FILE_ENV_VAR, str(path))
+def test_a_missing_store_file_is_a_fresh_install(tmp_path):
     assert backend_ports.all_ports() == {}
     assert backend_ports.assign_port("lab-a.yml") == 9200
+
+
+@pytest.mark.parametrize("content", ["not json at all", "[1, 2]", '{"lab-a.yml": "x"}'])
+def test_a_corrupt_store_file_is_an_error_not_an_empty_assignment(tmp_path, content):
+    path = tmp_path / "ports.json"
+    path.write_text(content)
+    # starting over would give a running backend's port to another profile
+    with pytest.raises(backend_ports.BackendPortsError, match="ports.json"):
+        backend_ports.all_ports()
+    with pytest.raises(backend_ports.BackendPortsError):
+        backend_ports.get_port("lab-a.yml")
+    with pytest.raises(backend_ports.BackendPortsError):
+        backend_ports.assign_port("lab-a.yml")
+    assert path.read_text() == content  # left for the admin, never overwritten

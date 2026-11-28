@@ -121,7 +121,12 @@ def get_target(scope) -> tuple[str, int] | None:
     username = _caller_username(scope)
     if not filename or not username or not users.can_access_host(username, filename):
         return None
-    port = backend_ports.get_port(filename)
+    try:
+        port = backend_ports.get_port(filename)
+    except backend_ports.BackendPortsError as exc:
+        # Fail closed: no backend is picked rather than guessing a port (activating a host names the problem to the admin).
+        logger.error(str(exc))
+        return None
     if port is None or not backend_manager.is_active(filename):
         return None
     backend_presence.record(filename, username)
@@ -247,7 +252,7 @@ def _pick_backend_page(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ginnungagap - Choose a server</title>
 <link rel="icon" type="image/svg+xml" href="/ginnungagap-mark.svg">
-<link rel="stylesheet" href="/styles.css?v=ginnungagap-71">
+<link rel="stylesheet" href="/styles.css?v=ginnungagap-73">
 <style>
   body {{ display: block; padding: 0 16px; }}
   main.backend-picker {{ display: block; width: 100%; max-width: 640px; margin: 0 auto; padding: 56px 0 40px; }}
@@ -546,8 +551,13 @@ def register(app: FastAPI) -> None:
                 raise HTTPException(409, "The GNS3 VM deploy check is in progress.")
             settings_call(settings_profiles.delete_profile, filename)
             settings_call(profile_secrets.delete, filename)
-            backend_ports.forget_port(filename)
             deploy_jobs.pop(filename, None)
+            try:
+                backend_ports.forget_port(filename)
+            except backend_ports.BackendPortsError as exc:
+                raise HTTPException(
+                    500, f"The host was deleted, but its port entry was not: {exc}"
+                ) from exc
         return {"status": "ok"}
 
     @app.get("/host-config/schema")
@@ -589,9 +599,13 @@ def register(app: FastAPI) -> None:
 
     @app.get("/settings-profiles/{filename}/connections")
     def get_connection_settings(filename: str):
+        fields = settings_call(connection_settings.read_fields, filename)
+        passwords_set = settings_call(profile_secrets.status, filename)
         return {
-            "fields": settings_call(connection_settings.read_fields, filename),
-            "passwords_set": settings_call(profile_secrets.status, filename),
+            "fields": fields,
+            "passwords_set": passwords_set,
+            # A damaged secrets file that was set aside (reads as "no passwords"), told once - None if all is well.
+            "credentials_problem": profile_secrets.take_problem(filename),
         }
 
     @app.put("/settings-profiles/{filename}/connections")
@@ -636,7 +650,7 @@ def register(app: FastAPI) -> None:
                     "gns3_vm": health.get("gns3_vm"),
                     "warning": health.get("warning"),
                 }
-        except backend_ports.NoFreePort as exc:
+        except backend_ports.BackendPortsError as exc:
             result = {"status": "error", "detail": str(exc)}
         except Exception:
             logger.exception(f"Could not check the GNS3 VM on {filename}")
@@ -654,10 +668,16 @@ def register(app: FastAPI) -> None:
             if job and job["status"] == "running":
                 return {"job_id": job["job_id"]}
             esxi = fields.get("esxi") or {}
-            if not (
-                esxi.get("gns3_vm_template_id") or esxi.get("gns3_vm_ova_path")
-            ) and not (
-                backend_ports.get_port(filename) and backend_manager.is_active(filename)
+            try:
+                backend_running = bool(
+                    backend_ports.get_port(filename)
+                    and backend_manager.is_active(filename)
+                )
+            except backend_ports.BackendPortsError as exc:
+                raise HTTPException(503, str(exc)) from exc
+            if (
+                not (esxi.get("gns3_vm_template_id") or esxi.get("gns3_vm_ova_path"))
+                and not backend_running
             ):
                 raise HTTPException(
                     409, "Select a GNS3 VM template in this host's settings first."
@@ -720,7 +740,8 @@ def register(app: FastAPI) -> None:
             return refuse(400, "missing_settings", message)
         try:
             port = backend_manager.ensure_running(filename)
-        except backend_ports.NoFreePort as exc:
+        except backend_ports.BackendPortsError as exc:
+            logger.error(str(exc))
             return refuse(503, "no_port", str(exc))
         if not backend_manager.wait_healthy(port):
             return refuse(

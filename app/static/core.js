@@ -468,6 +468,59 @@ function openModal(config) {
 function showAlert(message, opts = {}) {
   return openModal({ mode: "alert", title: opts.title || "Notice", message });
 }
+// The reason a failed request gives: the server's "detail" text when the body is JSON with one (validation errors are
+// flattened to their messages), otherwise the bare HTTP status - never an empty string, so a message built from it is
+// always telling the user something.
+async function responseReason(resp) {
+  try {
+    const body = await resp.json();
+    if (typeof body.detail === "string" && body.detail) return body.detail;
+    if (Array.isArray(body.detail) && body.detail.length) {
+      return body.detail.map((item) => item.msg || JSON.stringify(item)).join("; ");
+    }
+  } catch (err) {
+    // not a JSON body (a proxy error page): the status below is all there is
+  }
+  return `HTTP ${resp.status}`;
+}
+
+// GET a JSON document the page can still work without (labels, notes, drawings, the live link list). A failure is reported in
+// the menubar with the reason instead of passing off the fallback as the real, empty answer; resolves {ok, data}, with
+// data = fallback when the read failed.
+async function fetchJsonOrWarn(what, url, fallback) {
+  try {
+    const resp = await fetch(url);
+    if (resp.ok) return { ok: true, data: await resp.json() };
+    setMenubarMessage(`Could not load ${what}: ${await responseReason(resp)}`, { error: true });
+  } catch (err) {
+    setMenubarMessage(`Could not load ${what}: ${err.message || err}`, { error: true });
+  }
+  return { ok: false, data: fallback };
+}
+
+// Sends one JSON save (a drawing, a label, node positions) and, when the server refuses it or cannot be reached, says so
+// in the menubar with the reason instead of leaving the user to believe it was stored. Resolves true when saved.
+async function saveJson(what, url, payload, method = "POST") {
+  try {
+    const resp = await fetch(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (resp.ok) return true;
+    setMenubarMessage(`Could not save ${what}: ${await responseReason(resp)}`, { error: true });
+  } catch (err) {
+    setMenubarMessage(`Could not save ${what}: ${err.message || err}`, { error: true });
+  }
+  return false;
+}
+// The Builder corrects an interface name on its own when that is unambiguous (the only port of a node, or the port with
+// the same number, e.g. "gi0/2" -> "Ethernet2"). The change worked, so this is a notice and not an error: it says what
+// was wired where, so that nobody finds out later from the topology.
+async function showBuilderWarnings(prefix, warnings) {
+  if (!Array.isArray(warnings) || !warnings.length) return;
+  await showAlert(`${prefix} some interface names were corrected automatically:\n\n${warnings.join("\n")}`);
+}
 function showConfirm(message, opts = {}) {
   return openModal({
     mode: "confirm",

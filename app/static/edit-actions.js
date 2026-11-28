@@ -34,15 +34,13 @@ async function refreshHistoryState() {
 }
 
 async function reloadDrawingsFromServer() {
-  try {
-    const list = await fetch(apiPath("/drawings")).then((r) => (r.ok ? r.json() : []));
-    drawings = Array.isArray(list) ? list : [];
-    drawIdCounter = Math.max(0, ...drawings.map((d) => d.id || 0));
-    selectedDrawingId = null;
-    renderDrawings();
-  } catch (err) {
-    // keep what is shown
-  }
+  const result = await fetchJsonOrWarn("the drawings", apiPath("/drawings"), []);
+  // A failed read keeps what is shown (already reported by fetchJsonOrWarn) instead of blanking the drawings.
+  if (!result.ok) return;
+  drawings = Array.isArray(result.data) ? result.data : [];
+  drawIdCounter = Math.max(0, ...drawings.map((d) => d.id || 0));
+  selectedDrawingId = null;
+  renderDrawings();
 }
 
 async function applyLiveHistoryEntry(entry, direction) {
@@ -60,13 +58,8 @@ async function applyLiveHistoryEntry(entry, direction) {
     selectedDrawingId = null;
     renderDrawings();
     lastPersistedDrawings = cloneDrawings(state);
-    try {
-      await fetch(apiPath("/drawings"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ drawings }),
-      });
-    } catch (err) { /* local state is already right */ }
+    // The local state is already right; a failed save is reported by saveJson.
+    await saveJson("the drawings", apiPath("/drawings"), { drawings });
   }
 }
 
@@ -748,8 +741,10 @@ async function createLink(node1, if1, node2, if2) {
       await showAlert(`Failed to add link: ${(await resp.json()).detail || resp.status}`);
       return;
     }
+    const added = await resp.json().catch(() => ({}));
     await loadCanvas();
     clearMenubarStatus();
+    await showBuilderWarnings("The link was added, but", added.warnings);
   } catch (err) {
     clearMenubarStatus();
     await showAlert(`Failed to add link: ${err}`);

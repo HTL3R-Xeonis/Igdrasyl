@@ -109,7 +109,7 @@ def export_project() -> Response:
 
 
 @app.post("/project/reload-gns3")
-def reload_gns3_project() -> dict[str, str]:
+def reload_gns3_project() -> dict[str, Any]:
     """
     Closes and reopens the live GNS3 project - refreshes GNS3's own
     in-memory state for it (e.g. after changes made directly in GNS3's
@@ -119,16 +119,22 @@ def reload_gns3_project() -> dict[str, str]:
     once the project reopens, so the net effect is a refresh, not a
     lasting shutdown. See gns3_state.reload_project's own docstring for
     the real bug this fixes.
+    Nodes that did not start again are not hidden: the answer is then
+    {"status": "partial", "failed_nodes": [{"name", "reason"}, ...]}.
     """
     if app.state.gns3_vm_ip is None or app.state.project_id is None:
         raise HTTPException(
             503, app.state.startup_warning or "no live GNS3 project resolved"
         )
     try:
-        reload_project(app.state.gns3_vm_ip, Settings.GNS3.PORT, app.state.project_id)
+        failed_nodes = reload_project(
+            app.state.gns3_vm_ip, Settings.GNS3.PORT, app.state.project_id
+        )
     except (requests.RequestException, TimeoutError) as exc:
         raise HTTPException(502, str(exc)) from exc
-    return {"status": "ok"}
+    if failed_nodes:
+        return {"status": "partial", "failed_nodes": failed_nodes}
+    return {"status": "ok", "failed_nodes": []}
 
 
 @app.post("/project/import")

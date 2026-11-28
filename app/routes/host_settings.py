@@ -130,9 +130,13 @@ def test_host_config(body: ConnectionSettingsUpdate):
 
 @app.get("/settings-profiles/{filename}/connections")
 def get_connection_settings(filename: str):
+    fields = settings_call(connection_settings.read_fields, filename)
+    passwords_set = settings_call(profile_secrets.status, filename)
     return {
-        "fields": settings_call(connection_settings.read_fields, filename),
-        "passwords_set": settings_call(profile_secrets.status, filename),
+        "fields": fields,
+        "passwords_set": passwords_set,
+        # A damaged secrets file that was set aside (reads as "no passwords"), told once - None if all is well.
+        "credentials_problem": profile_secrets.take_problem(filename),
     }
 
 

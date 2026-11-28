@@ -105,7 +105,12 @@ def _generate_from_attachments(
     except requests.Timeout as exc:
         raise TimeoutError("Topology generation request timed out.") from exc
     except requests.RequestException as exc:
-        raise RuntimeError("Topology generation with attachments failed.") from exc
+        # Say what went wrong (the HTTP status, or the kind of connection problem) instead of a bare "failed".
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        reason = f"HTTP {status}" if status else type(exc).__name__
+        raise RuntimeError(
+            f"Topology generation with attachments failed ({reason})."
+        ) from exc
 
 
 def run_generate_job(

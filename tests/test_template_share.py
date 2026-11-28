@@ -148,3 +148,28 @@ def test_share_is_admin_only_and_opt_in(
     assert _upload(gateway_user_client, ova).status_code == 403
     assert gateway_client.get("/admin.html").status_code == 200
     assert gateway_client.get("/admin-template-share.js").status_code == 200
+
+
+def test_an_invalid_refresh_interval_is_named_in_the_log_not_silently_dropped(
+    monkeypatch,
+):
+    from loguru import logger
+
+    from app import template_share
+
+    messages: list[str] = []
+    sink = logger.add(lambda message: messages.append(str(message)))
+    template_share._warned_refresh_values.clear()
+    try:
+        monkeypatch.setenv("TOPOLOGYOPERATOR_TEMPLATE_REFRESH_MINUTES", "15")
+        assert template_share.refresh_minutes() == 15
+        monkeypatch.delenv("TOPOLOGYOPERATOR_TEMPLATE_REFRESH_MINUTES")
+        assert template_share.refresh_minutes() is None  # unset: nothing to warn about
+        assert not messages
+
+        monkeypatch.setenv("TOPOLOGYOPERATOR_TEMPLATE_REFRESH_MINUTES", "every hour")
+        assert template_share.refresh_minutes() is None
+        assert template_share.refresh_minutes() is None
+    finally:
+        logger.remove(sink)
+    assert len(messages) == 1 and "every hour" in messages[0]

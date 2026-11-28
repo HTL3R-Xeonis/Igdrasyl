@@ -11,6 +11,7 @@ from typing import Any
 
 import requests
 from fastapi import FastAPI
+from loguru import logger
 from src.connections.gns3_connection import GNS3Connection
 from src.settings import Settings
 
@@ -52,7 +53,7 @@ def compute_load(gns3_vm_ip: str, port: int) -> dict[str, float | None] | None:
     }
 
 
-def reload_project(gns3_vm_ip: str, port: int, project_id: str) -> None:
+def reload_project(gns3_vm_ip: str, port: int, project_id: str) -> list[dict[str, str]]:
     """
     Closes then reopens the GNS3 project - refreshes the controller's
     own in-memory state for it (e.g. picking up changes made directly
@@ -74,24 +75,35 @@ def reload_project(gns3_vm_ip: str, port: int, project_id: str) -> None:
     own Cloud-node status field (see /nodes's own docstring on why that
     field is never trusted here) - restarting their Cloud-node wrapper
     is a no-op for the underlying VM. A single node that fails to
-    restart doesn't stop the rest from being attempted.
+    restart doesn't stop the rest from being attempted - but it is
+    reported, never swallowed.
+    :return: the nodes that could not be restarted, as {"name", "reason"}
+        (empty when every one that was running is running again).
     :raises requests.HTTPError: propagated from close/open.
     :raises TimeoutError: propagated from close/open.
     """
     base = f"http://{gns3_vm_ip}:{port}/v2/projects/{project_id}"
     nodes_before = GNS3Connection.list_project_nodes(gns3_vm_ip, port, project_id)
-    started_node_ids = [
-        n["node_id"] for n in nodes_before if n.get("status") == "started"
+    started_nodes = [
+        (n["node_id"], n.get("name") or n["node_id"])
+        for n in nodes_before
+        if n.get("status") == "started"
     ]
 
     GNS3Connection.post(f"{base}/close")
     GNS3Connection.post(f"{base}/open")
 
-    for node_id in started_node_ids:
+    failed: list[dict[str, str]] = []
+    for node_id, node_name in started_nodes:
         try:
             GNS3Connection.start_node(gns3_vm_ip, port, project_id, node_id)
-        except (requests.RequestException, TimeoutError, RuntimeError):
-            pass
+        except (requests.RequestException, TimeoutError, RuntimeError) as exc:
+            reason = str(exc) or type(exc).__name__
+            logger.warning(
+                f"GNS3 project reload: node {node_name!r} did not start again: {reason}"
+            )
+            failed.append({"name": node_name, "reason": reason})
+    return failed
 
 
 def list_live_nodes(app: FastAPI) -> list[dict[str, Any]]:

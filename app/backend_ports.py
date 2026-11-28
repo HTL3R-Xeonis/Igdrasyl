@@ -21,6 +21,8 @@ import tempfile
 import threading
 from pathlib import Path
 
+from loguru import logger
+
 _PORTS_FILE_ENV_VAR = "TOPOLOGYOPERATOR_BACKEND_PORTS_FILE"
 _DEFAULT_PORTS_FILE = "settings_profiles_ports.json"
 _PORT_RANGE_ENV_VAR = "TOPOLOGYOPERATOR_BACKEND_PORT_RANGE"
@@ -29,7 +31,11 @@ _DEFAULT_PORT_RANGE = (9200, 9299)
 _lock = threading.Lock()
 
 
-class NoFreePort(RuntimeError):
+class BackendPortsError(RuntimeError):
+    """The port assignments cannot be trusted or used right now (the message says why and which file)."""
+
+
+class NoFreePort(BackendPortsError):
     """Every port in the configured range is already assigned to some profile."""
 
 
@@ -45,22 +51,38 @@ def _port_range() -> tuple[int, int]:
             return int(low), int(high)
         except ValueError:
             pass
+    if raw:
+        logger.warning(
+            f"{_PORT_RANGE_ENV_VAR}={raw!r} is not a range like 9200-9299; using the default {_DEFAULT_PORT_RANGE[0]}-{_DEFAULT_PORT_RANGE[1]}."
+        )
     return _DEFAULT_PORT_RANGE
 
 
 def _read() -> dict[str, int]:
+    """
+    A missing file is a fresh install (no assignments yet). A file that exists but cannot be used is NOT "no
+    assignments": starting over would hand a running backend's port to another profile, and the gateway would then route
+    one host's traffic to another host's backend. It is an error that names the file, left in place for the admin to fix.
+    :raises BackendPortsError: the file is unreadable, not a JSON object of integers.
+    """
     path = _store()
     if not path.exists():
         return {}
     try:
         data = json.loads(path.read_text())
-    except (json.JSONDecodeError, OSError):
-        return {}
-    return (
-        {k: v for k, v in data.items() if isinstance(v, int)}
-        if isinstance(data, dict)
-        else {}
-    )
+    except (ValueError, OSError) as exc:
+        raise BackendPortsError(
+            f"The backend port file {path} is unusable ({type(exc).__name__}); fix or delete it "
+            f"(deleting it assigns new ports) - not overwriting it."
+        ) from exc
+    if not isinstance(data, dict) or not all(
+        isinstance(v, int) and not isinstance(v, bool) for v in data.values()
+    ):
+        raise BackendPortsError(
+            f"The backend port file {path} is not a JSON object of port numbers; fix or delete it "
+            f"(deleting it assigns new ports) - not overwriting it."
+        )
+    return data
 
 
 def _write(data: dict[str, int]) -> None:

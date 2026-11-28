@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Query
+from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import ai_snippets, config_snippets, push_audit, push_jobs
@@ -70,7 +71,10 @@ def generate_ai_snippet(request: ai_snippets.GenerateRequest, user: AiUser) -> d
             422, str(exc) or "The generator did not return a usable draft."
         ) from exc
     except ai_snippets.GeneratorUnavailable as exc:
-        raise HTTPException(502, "The snippet generator is unavailable.") from exc
+        logger.warning(f"AI snippet generator unavailable: {exc}")
+        raise HTTPException(
+            502, f"The snippet generator is unavailable: {exc}."
+        ) from exc
 
 
 @app.post("/config-snippets/ai/push", status_code=202)

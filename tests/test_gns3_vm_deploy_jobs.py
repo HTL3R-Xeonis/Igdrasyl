@@ -379,6 +379,26 @@ def test_auto_deploy_adopts_an_existing_vm_without_replacement(app_state):
     deploy.assert_not_called()
 
 
+def test_adopting_a_differently_named_vm_is_announced_not_silent(
+    app_state, monkeypatch
+):
+    Settings.ESXI.GNS3_VM_NAME = "configured-name"
+    app_state.esxi_connection.get_vm.return_value = None
+    app_state.esxi_connection.find_gns3_vm.return_value = SimpleNamespace(
+        name="GNS-VM-1"
+    )
+    monkeypatch.setattr(app_state, "startup_notices", [], raising=False)
+
+    with patch("app.gns3_vm_deploy_jobs.deploy_fresh_gns3_vm"):
+        gns3_vm_deploy_jobs.auto_deploy_if_missing(_fake_app(app_state))
+        gns3_vm_deploy_jobs.auto_deploy_if_missing(_fake_app(app_state))
+
+    # announced once with both names; asking again (now the same name) does not repeat it
+    assert len(app_state.startup_notices) == 1
+    assert "'configured-name'" in app_state.startup_notices[0]
+    assert "'GNS-VM-1'" in app_state.startup_notices[0]
+
+
 @pytest.mark.parametrize(
     ("vm_network_vlan", "expected_network"),
     [(10, "VM Network"), (11, "Management Network")],

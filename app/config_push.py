@@ -652,8 +652,11 @@ def _is_network_device(name: str, spec: DeviceSpec, app: Any) -> bool:
             return spec.via == "serial" or (
                 spec.via == "auto" and _is_serial_appliance(node)
             )
-    except Exception:
-        pass  # a push must not fail on its ordering
+    except Exception as exc:
+        # a push must not fail on its ordering - but the fallback order is not silent
+        logger.warning(
+            f"Could not tell if {name!r} is a network device ({exc}); pushing it in the second group"
+        )
     return False
 
 

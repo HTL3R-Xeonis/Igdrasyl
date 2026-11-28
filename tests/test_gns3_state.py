@@ -218,6 +218,24 @@ def test_reload_project_continues_restarting_other_nodes_if_one_fails():
             "app.gns3_state.GNS3Connection.start_node", side_effect=RuntimeError("boom")
         ) as fake_start,
     ):
-        reload_project("10.0.0.1", 80, "proj-1")  # must not raise
+        failed = reload_project("10.0.0.1", 80, "proj-1")  # must not raise
 
     assert fake_start.call_count == 2
+    # ... and the failures are reported, with the node name and the reason, not swallowed
+    assert failed == [
+        {"name": "R1", "reason": "boom"},
+        {"name": "SW1", "reason": "boom"},
+    ]
+
+
+def test_reload_project_returns_no_failures_when_every_node_starts():
+    nodes_before = [{"node_id": "n1", "name": "R1", "status": "started"}]
+    with (
+        patch(
+            "app.gns3_state.GNS3Connection.list_project_nodes",
+            return_value=nodes_before,
+        ),
+        patch("app.gns3_state.GNS3Connection.post"),
+        patch("app.gns3_state.GNS3Connection.start_node"),
+    ):
+        assert reload_project("10.0.0.1", 80, "proj-1") == []

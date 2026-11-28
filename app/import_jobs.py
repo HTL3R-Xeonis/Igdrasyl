@@ -207,8 +207,10 @@ def poll_progress(app: FastAPI, job: ImportJob) -> int:
             try:
                 if esxi.get_vm(name) is not None:
                     live_names.add(name)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug(
+                    f"Import progress: could not ask ESXi about {name!r}: {exc}"
+                )
 
     gns3_vm_ip = getattr(app.state, "gns3_vm_ip", None)
     project_name = getattr(app.state, "project_name", None)
@@ -221,8 +223,8 @@ def poll_progress(app: FastAPI, job: ImportJob) -> int:
                 ):
                     if node["name"] in job.target_names:
                         live_names.add(node["name"])
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(f"Import progress: could not list the GNS3 nodes: {exc}")
 
     job.completed = min(len(live_names), job.total)
     job.pending = sorted(job.target_names - live_names)

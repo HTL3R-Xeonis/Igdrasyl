@@ -454,7 +454,9 @@ its log. A profile written for the retired OVA deploy service still has `api.ova
 does not accept passwords in YAML, so they are stored apart from it, per host, in
 `<profiles dir>/.secrets/<profile>.json` (mode 0600) and applied at startup
 (the Operator does not read `ESXI_PASSWORD`/`GNS3_PASSWORD` from the environment any
-more). The Operator refuses to open an ESXi session if its password is missing.
+more). A damaged secrets file is not treated as "no passwords": it is moved aside to
+`<profile>.json.corrupt-<time>`, logged, and named in the startup warning (and once in
+the host settings dialog). The Operator refuses to open an ESXi session if its password is missing.
 Creating the live topology backend requires both passwords. The error names
 the missing service and points to Host settings > Credentials.
 They are write-only: the server only reports
@@ -536,8 +538,13 @@ a device's console/screen is fine for an observer; a real "watch but don't
 type" split would need new logic in `app/console.py`/`app/serial_console.py`
 and wasn't judged worth the complexity for this project.
 
-Each user also has an `allowed_hosts` field (`app/users.py`), default `"ALL"` -
-every settings-profile filename, same as before this existed. An admin can
+Each user also has an `allowed_hosts` field (`app/users.py`); the admin panel
+creates accounts with `"ALL"` - every settings-profile filename. The field is
+always stored explicitly: a `users.json` from before this rule (no
+`$schema_version` marker) is migrated once at startup, every entry without the
+field gets `"ALL"` (what a missing field used to mean), so nothing changes for
+existing accounts. After that a missing or malformed field - a hand-edited
+entry - grants **no** host (fail closed). An admin can
 restrict a regular user to a specific list of filenames from the admin panel's
 per-user "Allowed hosts" control (click the summary to open a checklist of
 every existing profile); `GET /settings-profiles` then only lists the

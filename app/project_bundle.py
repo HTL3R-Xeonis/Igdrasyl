@@ -31,13 +31,14 @@ from typing import Any
 import requests
 import yaml
 from fastapi import FastAPI
+from loguru import logger
 from src.settings import Settings
 
 from app import label_layout, node_notes
 from app.gns3_state import resolve_project_id
 from app.layout import apply_imported_layout, load_layout
 from app.topology import load_graph
-from app.topology_write import get_or_create_backend
+from app.topology_write import builder_warnings, get_or_create_backend
 
 _FORMAT_VERSION = 1
 _REQUIRED_MEMBERS = {"manifest.json", "topology.yaml", "settings.yml", "configs.json"}
@@ -154,7 +155,8 @@ def apply_import(app: FastAPI, zip_bytes: bytes) -> dict[str, Any]:
     """
     :raises BundleValidationError: malformed bundle, wrong ESXi/GNS3 target, or invalid topology YAML.
     :raises RuntimeError: propagated from the live deploy on failure - the real topology file is left untouched.
-    :returns: {"manifest": ..., "configs": {name: [cmd, ...]}, "drawings": [...], "auto_config_push": bool}
+    :returns: {"manifest": ..., "configs": {name: [cmd, ...]}, "drawings": [...], "auto_config_push": bool,
+        "warnings": [...] (interface names the Builder corrected on its own while linking)}
         from the bundle - the caller (main.py's POST /project/import) is responsible for actually running
         config-push when auto_config_push is true, this function only deploys the topology itself. Node
         canvas positions and label offsets are applied as a side effect (written to the local layout/label
@@ -240,6 +242,7 @@ def apply_import(app: FastAPI, zip_bytes: bytes) -> dict[str, Any]:
 
     backend = get_or_create_backend(app)
     backend.deploy_topology(Settings.TOPOLOGY_FILE, topology_yaml_text)
+    warnings = builder_warnings(backend)
     app.state.graph = load_graph()
     app.state.last_drawings = drawings
 
@@ -264,8 +267,10 @@ def apply_import(app: FastAPI, zip_bytes: bytes) -> dict[str, Any]:
             # named X yet" from before this exact import created it.
             if app.state.project_id is not None:
                 app.state.startup_warning = None
-        except (requests.RequestException, TimeoutError):
-            pass
+        except (requests.RequestException, TimeoutError) as exc:
+            logger.warning(
+                f"Import: kept the old GNS3 project id, could not look it up again: {exc}"
+            )
 
     # Every post-deploy node gets a position: the bundle's own value
     # where it gave one, otherwise a freshly computed default - never
@@ -281,4 +286,5 @@ def apply_import(app: FastAPI, zip_bytes: bytes) -> dict[str, Any]:
         "configs": configs.get("devices", {}),
         "drawings": drawings,
         "auto_config_push": bool(manifest.get("auto_config_push", False)),
+        "warnings": warnings,
     }

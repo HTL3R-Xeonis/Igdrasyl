@@ -95,19 +95,29 @@ def apply_diff(app: FastAPI, diff: Diff) -> list[dict[str, Any]]:
     already really happened live and stays applied (same as any other
     live write failure today - there is no transactional rollback
     across separate deploys).
-    :return: one {"action", "target", "ok", "error"} entry per attempted step
+    :return: one {"action", "target", "ok", "error"} entry per attempted step (plus "warnings" when the Builder corrected an
+        interface name on its own)
     """
     results: list[dict[str, Any]] = []
 
     def run(action: str, target: str, func, *args: Any) -> bool:
         try:
-            func(*args)
+            warnings = func(*args)
         except _APPLY_ERRORS as exc:
             results.append(
                 {"action": action, "target": target, "ok": False, "error": str(exc)}
             )
             return False
-        results.append({"action": action, "target": target, "ok": True, "error": None})
+        entry: dict[str, Any] = {
+            "action": action,
+            "target": target,
+            "ok": True,
+            "error": None,
+        }
+        if isinstance(warnings, list) and warnings:
+            # interface names the Builder corrected on its own (see topology_write.builder_warnings)
+            entry["warnings"] = [str(note) for note in warnings]
+        results.append(entry)
         return True
 
     for node1, if1, node2, if2 in diff.removed_links:

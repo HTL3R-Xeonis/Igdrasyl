@@ -59,7 +59,7 @@ def load() -> design.DesignState | None:
             return design.from_dict(json.load(f))
     except (OSError, ValueError, KeyError) as exc:
         aside = path.with_name(
-            f"{path.name}.corrupt-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+            f"{path.name}.corrupt-{datetime.now().astimezone().strftime('%Y%m%d-%H%M%S')}"
         )
         try:
             path.rename(aside)

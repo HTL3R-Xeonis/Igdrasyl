@@ -13,6 +13,7 @@ from threading import Lock
 from typing import Annotated, Any
 
 import yaml
+from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 MAX_UPLOAD_BYTES = 32 * 1024**3
@@ -70,11 +71,24 @@ def store_path() -> Path | None:
     return path.resolve()
 
 
+_warned_refresh_values: set[str] = set()
+
+
 def refresh_minutes() -> int | None:
+    """
+    How often the catalog refreshes, as announced to the admin; None when the variable is unset. A value that is set
+    but is not a plain number of minutes is also None (no number is invented) - and is named in the log, once.
+    """
     value = os.getenv("TOPOLOGYOPERATOR_TEMPLATE_REFRESH_MINUTES", "")
-    return (
-        int(value) if value.isascii() and value.isdecimal() and len(value) < 7 else None
-    )
+    if value.isascii() and value.isdecimal() and len(value) < 7:
+        return int(value)
+    if value and value not in _warned_refresh_values:
+        _warned_refresh_values.add(value)
+        logger.warning(
+            f"TOPOLOGYOPERATOR_TEMPLATE_REFRESH_MINUTES={value!r} is not a number of minutes; "
+            f"the catalog refresh interval is not announced."
+        )
+    return None
 
 
 def _read(path: Path) -> tuple[dict, str]:

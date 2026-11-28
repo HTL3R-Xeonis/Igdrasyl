@@ -165,7 +165,7 @@ class InvalidDraft(Exception):
 
 
 class GeneratorUnavailable(Exception):
-    """The generator did not respond successfully."""
+    """The generator did not respond successfully; the message is the short reason (an HTTP status, a timeout), never request content."""
 
 
 class Busy(Exception):
@@ -427,10 +427,18 @@ def _request_draft(prompt: str, context: dict) -> object:
         if response.status_code == 422:
             raise InvalidDraft(_refusal_reason(response))
         if response.status_code != 200:
-            raise GeneratorUnavailable
+            raise GeneratorUnavailable(f"it answered HTTP {response.status_code}")
         return response.json()
-    except (requests.RequestException, ValueError) as exc:
-        raise GeneratorUnavailable from exc
+    except requests.Timeout as exc:
+        raise GeneratorUnavailable("it did not answer in time") from exc
+    except (
+        ValueError
+    ) as exc:  # before RequestException: requests' own JSON error is both
+        raise GeneratorUnavailable("its answer was not valid JSON") from exc
+    except requests.RequestException as exc:
+        raise GeneratorUnavailable(
+            f"it could not be reached ({type(exc).__name__})"
+        ) from exc
     finally:
         _SLOTS.release()
 

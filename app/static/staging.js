@@ -289,7 +289,10 @@ document.getElementById("staging-dialog-review").addEventListener("click", async
     return;
   }
   const summary = body.results
-    .map((r) => `${r.ok ? "✓" : "✗"} ${r.action} ${r.target}${r.error ? ` - ${r.error}` : ""}`)
+    .map((r) => {
+      const notes = (r.warnings || []).map((w) => `\n    ! ${w}`).join("");
+      return `${r.ok ? "✓" : "✗"} ${r.action} ${r.target}${r.error ? ` - ${r.error}` : ""}${notes}`;
+    })
     .join("\n");
   if (body.applied) {
     await endStagingSession();
@@ -303,7 +306,16 @@ document.getElementById("staging-dialog-review").addEventListener("click", async
 document.getElementById("staging-dialog-discard").addEventListener("click", async () => {
   const ok = await withStagingDialogSuspended(() => showConfirm("Discard every staged change? Nothing live is touched.", { title: "Discard staging", confirmLabel: "Discard", danger: true }));
   if (!ok) return;
-  await fetch("/live/stage/discard", { method: "POST" });
+  try {
+    const discarded = await fetch("/live/stage/discard", { method: "POST" });
+    if (!discarded.ok) {
+      await showAlert(`Could not discard the staged changes: ${await responseReason(discarded)}`, { title: "Discard staging" });
+      return;
+    }
+  } catch (err) {
+    await showAlert(`Could not discard the staged changes: ${err.message || err}`, { title: "Discard staging" });
+    return;
+  }
   await endStagingSession();
 });
 

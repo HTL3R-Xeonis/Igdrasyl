@@ -408,8 +408,8 @@ async function loadCanvas() {
       esxiLink.classList.add("menu-item-disabled");
     }
 
-    labelOffsets = await fetch(apiPath("/labels")).then(r => r.ok ? r.json() : {}).catch(() => ({}));
-    nodeNotes = await fetch(apiPath("/notes")).then(r => r.ok ? r.json() : {}).catch(() => ({}));
+    labelOffsets = (await fetchJsonOrWarn("the label positions", apiPath("/labels"), {})).data;
+    nodeNotes = (await fetchJsonOrWarn("the node notes", apiPath("/notes"), {})).data;
     const liveByName = new Map((nodesResult || []).map(n => [n.name, n]));
     nodesData = {};
     for (const node of topology) {
@@ -429,17 +429,15 @@ async function loadCanvas() {
       fitViewToNodes();
     }
     if (!drawingsLoaded) {
-      drawingsLoaded = true;
-      try {
-        const serverDrawings = await fetch(apiPath("/drawings")).then((r) => (r.ok ? r.json() : []));
-        if (Array.isArray(serverDrawings) && serverDrawings.length) {
-          drawings = serverDrawings;
-          drawIdCounter = Math.max(0, ...drawings.map((d) => d.id || 0));
-          lastPersistedDrawings = cloneDrawings(drawings);
-          renderDrawings();
-        }
-      } catch (err) {
-        // best-effort - drawings just start empty if this fails
+      const loaded = await fetchJsonOrWarn("the drawings", apiPath("/drawings"), []);
+      // Not loaded: try again on the next canvas load rather than treating the empty fallback as the saved state.
+      drawingsLoaded = loaded.ok;
+      const serverDrawings = loaded.data;
+      if (Array.isArray(serverDrawings) && serverDrawings.length) {
+        drawings = serverDrawings;
+        drawIdCounter = Math.max(0, ...drawings.map((d) => d.id || 0));
+        lastPersistedDrawings = cloneDrawings(drawings);
+        renderDrawings();
       }
     }
     updateStatusBar(true);

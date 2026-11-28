@@ -125,11 +125,24 @@ def test_reload_gns3_project_closes_and_reopens(client, app_state):
     app_state.project_id = "proj-1"
     app_state.gns3_vm_ip = "10.20.20.231"
 
-    with patch("app.routes.projects.reload_project") as fake_reload:
+    with patch("app.routes.projects.reload_project", return_value=[]) as fake_reload:
         resp = client.post("/project/reload-gns3")
 
     assert resp.status_code == 200, resp.text
+    assert resp.json() == {"status": "ok", "failed_nodes": []}
     fake_reload.assert_called_once_with("10.20.20.231", Settings.GNS3.PORT, "proj-1")
+
+
+def test_reload_gns3_project_reports_nodes_that_did_not_start_again(client, app_state):
+    app_state.project_id = "proj-1"
+    app_state.gns3_vm_ip = "10.20.20.231"
+    failed = [{"name": "R1", "reason": "boom"}]
+
+    with patch("app.routes.projects.reload_project", return_value=failed):
+        resp = client.post("/project/reload-gns3")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"status": "partial", "failed_nodes": failed}
 
 
 def test_reload_gns3_project_503s_when_no_live_project(client, app_state):

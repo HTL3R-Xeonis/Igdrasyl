@@ -110,3 +110,57 @@ def test_initial_admin_belongs_to_whichever_app_handles_first_boot(
             assert [record["username"] for record in startup.users.list_users()] == [
                 "admin"
             ]
+
+
+def test_startup_notices_stay_in_the_warning_across_a_refresh_and_are_not_a_retry_reason(
+    app_state, monkeypatch
+):
+    monkeypatch.delenv(SETTINGS_ENV_VAR, raising=False)
+    monkeypatch.setattr(
+        main_module.app.state,
+        "startup_notices",
+        ["The saved design sketch was unreadable"],
+        raising=False,
+    )
+    with patch("app.startup.load_graph", return_value=app_state.graph):
+        refresh_startup_state(main_module.app)
+    assert app_state.startup_warning == "The saved design sketch was unreadable"
+    # nothing a retry could fix: the background retry loop must not run for a notice alone
+    assert not startup.live_warning_pending(main_module.app)
+
+    with patch(
+        "app.startup.load_graph", side_effect=ValueError("No project selected.")
+    ):
+        refresh_startup_state(main_module.app)
+    assert "No project selected" in app_state.startup_warning
+    assert "design sketch was unreadable" in app_state.startup_warning
+    assert startup.live_warning_pending(main_module.app)
+
+
+def test_a_damaged_secrets_file_and_sketch_reach_the_startup_warning(
+    tmp_path, monkeypatch
+):
+    profiles = tmp_path / "profiles"
+    (profiles / ".secrets").mkdir(parents=True)
+    (profiles / ".secrets" / "lab.yml.json").write_text("{broken")
+    sketch = tmp_path / "design_state.json"
+    sketch.write_text("{broken")
+    monkeypatch.setenv("TOPOLOGYOPERATOR_SETTINGS_PROFILES_DIR", str(profiles))
+    monkeypatch.setenv("TOPOLOGYOPERATOR_DESIGN_FILE", str(sketch))
+    monkeypatch.setenv("TOPOLOGYOPERATOR_USERS_FILE", str(tmp_path / "users.json"))
+    monkeypatch.setenv(SETTINGS_ENV_VAR, str(profiles / "lab.yml"))
+    monkeypatch.delenv("TOPOLOGYOPERATOR_GATEWAY_BACKEND", raising=False)
+    monkeypatch.setattr(startup, "configure_logging", lambda: None)
+    monkeypatch.setattr(startup.required_settings, "check", lambda _path: None)
+    monkeypatch.setattr(startup.Settings, "initialise_settings", lambda _path: None)
+    monkeypatch.setattr(startup.ova_templates, "initialise", lambda _path: None)
+    monkeypatch.setattr(startup.project_selection, "initialise", lambda _path: None)
+    monkeypatch.setattr(startup, "refresh_startup_state", lambda _app: None)
+    monkeypatch.setattr(startup.startup_retry, "start", lambda *_args: None)
+    monkeypatch.setattr(startup.users, "ensure_bootstrap_admin", lambda: None)
+    app = FastAPI(lifespan=startup.lifespan)
+    with TestClient(app):
+        notices = " | ".join(app.state.startup_notices)
+    assert "lab.yml" in notices and "not valid JSON" in notices
+    assert "design sketch" in notices
+    assert list((profiles / ".secrets").glob("lab.yml.json.corrupt-*"))

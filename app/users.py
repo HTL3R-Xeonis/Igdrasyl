@@ -27,6 +27,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from loguru import logger
+
 from app.settings_profiles import _SAFE_NAME_PATTERN
 
 _LOCK = Lock()
@@ -37,19 +39,85 @@ VALID_ROLES = ("admin", "user", "readonly")
 _USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,60}$")
 MIN_PASSWORD_LENGTH = 8
 _MAX_ALLOWED_HOSTS = 200
+# Reserved top-level key of the users file (not a valid username: "$" is not allowed there). Present = the file was written
+# by a version that stores allowed_hosts explicitly, so an entry without that field means "no host" (fail closed). Absent =
+# a legacy file, where a missing allowed_hosts always meant "every host" - kept in memory until the file is rewritten.
+_SCHEMA_KEY = "$schema_version"
+_SCHEMA_VERSION = 2
 
 
 def _store() -> Path:
     return Path(os.getenv("TOPOLOGYOPERATOR_USERS_FILE", "users.json"))
 
 
-def _read() -> dict[str, Any]:
+def _normalise_allowed_hosts(entry: Any, *, legacy_file: bool) -> Any:
+    """
+    Fills in a missing/invalid allowed_hosts. In a legacy file (no schema marker) a missing field keeps its historical
+    meaning "ALL", so existing accounts do not change; in a current file a missing or malformed field grants no host.
+    """
+    if not isinstance(entry, dict):
+        return entry
+    value = entry.get("allowed_hosts")
+    valid = value == "ALL" or (
+        isinstance(value, list) and all(isinstance(item, str) for item in value)
+    )
+    if valid:
+        return entry
+    if "allowed_hosts" not in entry and legacy_file:
+        return {**entry, "allowed_hosts": "ALL"}
+    return {**entry, "allowed_hosts": []}
+
+
+def _read_raw() -> tuple[dict[str, Any], bool]:
+    """The users file as stored, minus the schema marker, and whether it is a legacy file (no marker). A missing file is current."""
     path = _store()
-    return json.loads(path.read_text()) if path.exists() else {}
+    if not path.exists():
+        return {}, False
+    data = json.loads(path.read_text())
+    legacy_file = data.pop(_SCHEMA_KEY, None) is None
+    return data, legacy_file
+
+
+def _read() -> dict[str, Any]:
+    data, legacy_file = _read_raw()
+    return {
+        name: _normalise_allowed_hosts(entry, legacy_file=legacy_file)
+        for name, entry in data.items()
+    }
+
+
+def migrate_legacy_allowed_hosts() -> list[str]:
+    """
+    One-time migration of a legacy users file: every entry without allowed_hosts gets the explicit value that used to be
+    implied ("ALL"), then the file is stamped with the schema marker so a later missing field means "no host" instead.
+    Nothing changes for existing accounts. :return: the usernames that received the explicit value (empty if nothing to do).
+    """
+    with _LOCK:
+        data, legacy_file = _read_raw()
+        if not legacy_file:
+            return []
+        migrated = [
+            name
+            for name, entry in data.items()
+            if isinstance(entry, dict) and "allowed_hosts" not in entry
+        ]
+        _write(
+            {
+                name: _normalise_allowed_hosts(entry, legacy_file=True)
+                for name, entry in data.items()
+            }
+        )
+    if migrated:
+        logger.info(
+            "Users file migrated: allowed_hosts written explicitly (ALL, same access as before) for {}",
+            ", ".join(sorted(migrated)),
+        )
+    return migrated
 
 
 def _write(data: dict[str, Any]) -> None:
     store = _store()
+    data = {_SCHEMA_KEY: _SCHEMA_VERSION, **data}
     store.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary = tempfile.mkstemp(dir=store.parent, prefix=".users-")
     try:
@@ -104,7 +172,8 @@ def _validate_password(password: str) -> str:
 
 def _validate_allowed_hosts(value: Any) -> str | list[str]:
     """
-    "ALL" (the default - every host, same as today's behavior) or a list of
+    "ALL" (every host - what the admin API/UI sends when creating an account;
+    a stored entry with no value at all grants no host) or a list of
     settings-profile filenames. Not checked against the current set of
     profiles - a restriction may be set before that profile exists, or
     outlive one that gets deleted and re-created later.
@@ -129,7 +198,7 @@ def _public(username: str, entry: dict[str, Any]) -> dict[str, Any]:
         "username": username,
         "role": entry["role"],
         "created_at": entry.get("created_at"),
-        "allowed_hosts": entry.get("allowed_hosts", "ALL"),
+        "allowed_hosts": entry["allowed_hosts"],
     }
 
 
@@ -201,17 +270,20 @@ def can_access_host(
     if isinstance(user, dict):
         if role is None:
             role = user.get("role")
-        allowed_hosts = user.get("allowed_hosts", "ALL")
+        allowed_hosts = user.get("allowed_hosts", [])
     else:
         entry = _read().get(user)
         if entry is None:
             return False
         if role is None:
             role = entry.get("role")
-        allowed_hosts = entry.get("allowed_hosts", "ALL")
+        allowed_hosts = entry["allowed_hosts"]
     if role == "admin":
         return True
-    return allowed_hosts == "ALL" or filename in allowed_hosts
+    if allowed_hosts == "ALL":
+        return True
+    # Only a real list grants hosts: a stray string would otherwise match by substring.
+    return isinstance(allowed_hosts, list) and filename in allowed_hosts
 
 
 def create_users_bulk(
@@ -329,6 +401,7 @@ def ensure_bootstrap_admin() -> str | None:
         the caller, or None if accounts already exist and nothing was
         created, or if a password from the environment was used.
     """
+    migrate_legacy_allowed_hosts()
     with _LOCK:
         if _read():
             return None
@@ -339,6 +412,7 @@ def ensure_bootstrap_admin() -> str | None:
                 "password_hash": hash_password(password),
                 "role": "admin",
                 "created_at": time.time(),
+                "allowed_hosts": "ALL",
             }
         }
         _write(users)

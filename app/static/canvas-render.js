@@ -137,11 +137,7 @@ function commitMove(before, after) {
 }
 
 function postPositions(positions) {
-  return fetch(apiPath("/layout/batch"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ positions }),
-  });
+  return saveJson("the node positions", apiPath("/layout/batch"), { positions });
 }
 
 svg.addEventListener("wheel", (evt) => {

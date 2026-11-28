@@ -14,6 +14,16 @@ function importProgressDetail(body) {
   return `${clock}, ${body.phase || "working"}`;
 }
 
+// One poll of a background job. A refusal (the job is unknown after a server restart, a proxy error, ...) is thrown with the
+// server's reason: returning its body would look like a job that ended, and the caller would report a success.
+async function jobStatus(url) {
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`The job status could not be read: ${await responseReason(resp)}`);
+  const body = await resp.json();
+  if (typeof body.status !== "string") throw new Error("The job status could not be read: the answer has no status");
+  return body;
+}
+
 // Polls GET /project/import/{jobId} (see app/import_jobs.py) until it
 // leaves "running", updating the menubar progress bar on every tick.
 // Resolves with the final job body either way ("done" or "error") -
@@ -21,7 +31,7 @@ function importProgressDetail(body) {
 // import is an expected, handleable outcome, not a network exception.
 async function pollImportJob(jobId) {
   while (true) {
-    const body = await fetch(`/project/import/${jobId}`).then((r) => r.json());
+    const body = await jobStatus(`/project/import/${jobId}`);
     if (body.status !== "running") return body;
     setMenubarProgress("Importing project…", body.completed, body.total, importProgressDetail(body));
     await new Promise((resolve) => setTimeout(resolve, IMPORT_POLL_INTERVAL_MS));
@@ -34,7 +44,7 @@ async function pollImportJob(jobId) {
 // plain busy text instead of a progress bar.
 async function pollGns3VmDeployJob(jobId) {
   while (true) {
-    const body = await fetch(`/gns3-vm/deploy/${jobId}`).then((r) => r.json());
+    const body = await jobStatus(`/gns3-vm/deploy/${jobId}`);
     if (body.status !== "running") return body;
     setMenubarBusy(`Deploying GNS3 VM: ${body.stage}…`);
     await new Promise((resolve) => setTimeout(resolve, IMPORT_POLL_INTERVAL_MS));
@@ -112,7 +122,7 @@ document.getElementById("deploy-gns3-vm-btn").addEventListener("click", async ()
       body: JSON.stringify({ delete_old_vm: deleteOldVm }),
     });
     if (!resp.ok) {
-      setMenubarMessage(`Deploy failed: ${(await resp.json()).detail || resp.status}`);
+      setMenubarMessage(`Deploy failed: ${await responseReason(resp)}`);
       return;
     }
     const { job_id } = await resp.json();
@@ -165,15 +175,21 @@ document.getElementById("import-project-input").addEventListener("change", async
   // On a host that deploys everything anew the import deletes what the bundle does not contain: name those devices,
   // and ask even when the disruption warnings are switched off - this one cannot be undone.
   let removed = [];
+  let previewProblem = "";
   try {
     const previewData = new FormData();
     previewData.append("file", file);
     const preview = await fetch("/project/import/preview", { method: "POST", body: previewData });
     if (preview.ok) removed = (await preview.json()).removed || [];
+    else previewProblem = await responseReason(preview);
   } catch (err) {
-    // No preview - the generic warning below still applies.
+    previewProblem = err.message || String(err);
   }
-  const importMessage = `Import "${file.name}"?\n\n${importWarning}${autoPushNote}`;
+  // Without the preview the list of devices an import would delete is unknown: say so in the confirmation.
+  const previewNote = previewProblem
+    ? `\n\nNote: which devices this import would remove could not be checked (${previewProblem}).`
+    : "";
+  const importMessage = `Import "${file.name}"?\n\n${importWarning}${autoPushNote}${previewNote}`;
   const confirmed = removed.length
     ? await showConfirm(
       `Import "${file.name}"?\n\nThis host deploys everything anew (full deploy: the ESXi vSwitch is reset and every ` +
@@ -192,7 +208,7 @@ document.getElementById("import-project-input").addEventListener("change", async
     formData.append("file", file);
     const resp = await fetch("/project/import", { method: "POST", body: formData });
     if (!resp.ok) {
-      setMenubarMessage(`Import failed: ${(await resp.json()).detail || resp.status}`);
+      setMenubarMessage(`Import failed: ${await responseReason(resp)}`);
       return;
     }
     const { job_id } = await resp.json();
@@ -237,6 +253,7 @@ document.getElementById("import-project-input").addEventListener("change", async
       setMenubarMessage(`Imported "${result.manifest.project_name || file.name}".`);
     }
     fitViewToNodes();
+    await showBuilderWarnings("The project was imported, but", result.warnings);
   } catch (err) {
     setMenubarMessage(`Import failed: ${err}`);
   } finally {
@@ -430,7 +447,10 @@ function validateGenerateAttachments(prompt, files) {
 // exists (see app/generate_jobs.py) - confirm first, same as any other
 // destructive action, rather than silently discarding in-progress work.
 async function promptAndGenerateTopology() {
-  const existing = await fetch("/design/topology").then((r) => r.ok ? r.json() : []).catch(() => []);
+  // If the current design cannot be read, say so and stop: generating would replace a sketch nobody could confirm.
+  const current = await fetchJsonOrWarn("the current design", "/design/topology", []);
+  if (!current.ok) return;
+  const existing = current.data;
   if (existing.length && !await showConfirm(
     `Generating a new topology replaces the current design sketch ` +
     `(${existing.length} node(s)). Continue?`,
@@ -471,14 +491,14 @@ async function promptAndGenerateTopology() {
     const resp = await fetch(endpoint, request);
     if (!resp.ok) {
       setLandingGenerateStatus(null);
-      await showAlert(`Generate failed: ${(await resp.json()).detail || resp.status}`, { title: "Generate via LLM" });
+      await showAlert(`Generate failed: ${await responseReason(resp)}`, { title: "Generate via LLM" });
       return;
     }
     const { job_id } = await resp.json();
 
     let body;
     while (true) {
-      body = await fetch(`/design/generate/${job_id}`).then((r) => r.json());
+      body = await jobStatus(`/design/generate/${job_id}`);
       if (body.status !== "running") break;
       setLandingGenerateStatus(
         `Generating (attempt ${body.attempt}/${body.max_attempts})…`,

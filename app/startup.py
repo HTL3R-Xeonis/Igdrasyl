@@ -80,7 +80,7 @@ def refresh_startup_state(app: FastAPI, allow_auto_deploy: bool = True) -> None:
         # of TopologyBuilder's defaults is not a host anybody configured - it must neither be tried (a warning about a
         # host the person never heard of) nor be the target of the GNS3 VM auto-recovery below.
         logger.info("No host is active yet - not looking for a live GNS3 project")
-        app.state.startup_warning = "; ".join(warnings) or None
+        app.state.startup_warning = _join_warnings(app, warnings)
         return
     try:
         # Auto-recovery: only when the configured GNS3 VM is genuinely
@@ -126,7 +126,19 @@ def refresh_startup_state(app: FastAPI, allow_auto_deploy: bool = True) -> None:
         warnings.append(str(exc))
         logger.warning(f"Starting without live GNS3 state: {exc}")
 
-    app.state.startup_warning = "; ".join(warnings) or None
+    app.state.startup_warning = _join_warnings(app, warnings)
+
+
+def _join_warnings(app: FastAPI, live_warnings: list[str]) -> str | None:
+    """The live problems plus the startup notices (damaged files that were set aside) - those do not heal by retrying."""
+    return "; ".join(live_warnings + getattr(app.state, "startup_notices", [])) or None
+
+
+def live_warning_pending(app: FastAPI) -> bool:
+    """True while the startup warning holds something a retry can fix, not just the notices about files set aside."""
+    warning = getattr(app.state, "startup_warning", None)
+    notices = "; ".join(getattr(app.state, "startup_notices", []))
+    return bool(warning) and warning != notices
 
 
 def retry_startup_state(app: FastAPI) -> bool:
@@ -162,6 +174,8 @@ async def lifespan(app: FastAPI):
     check_shared_state_if_managed()
     settings_path = os.getenv(SETTINGS_ENV_VAR)
     secret_problems: list[str] = []
+    # Problems of files that were damaged and set aside: shown in the startup warning on every refresh (see _join_warnings).
+    app.state.startup_notices = []
     if settings_path:
         if not Settings.API.LITERAL_API_VALUES:
             try:
@@ -175,6 +189,10 @@ async def lifespan(app: FastAPI):
         secret_problems = profile_secrets.drop_environment_passwords(
             Path(settings_path).name, stored_secrets
         )
+        # A damaged secrets file reads as "no passwords" - the screen has to say why, not only the log.
+        damaged_secrets = profile_secrets.take_problem(Path(settings_path).name)
+        if damaged_secrets:
+            app.state.startup_notices.append(damaged_secrets)
     else:
         stored_secrets = []
     ova_templates.initialise(settings_path)
@@ -245,9 +263,7 @@ async def lifespan(app: FastAPI):
     problem = design_store.take_load_problem()
     if problem:
         # say so on screen, not only in the log: the sketch the user saved is not what they will see
-        app.state.startup_warning = "; ".join(
-            filter(None, [getattr(app.state, "startup_warning", None), problem])
-        )
+        app.state.startup_notices.append(problem)
     app.state.design_project_id = None
 
     # The live-edit staging draft (see app/staging.py) - None whenever no
@@ -264,7 +280,7 @@ async def lifespan(app: FastAPI):
     # retried in the background until the warning is gone - nobody has to press Retry.
     stop_retry = threading.Event()
     startup_retry.start(
-        lambda: bool(app.state.startup_warning) and held_project() is None,
+        lambda: live_warning_pending(app) and held_project() is None,
         lambda: retry_startup_state(app),
         stop_retry,
     )

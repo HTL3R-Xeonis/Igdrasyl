@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
+import requests
 from src.graph.environment import Environment
 
 import app.config_push as cp
@@ -158,9 +159,26 @@ def test_other_generator_errors_are_reported_as_unavailable(client, enable_ai):
         with patch(
             "app.ai_snippets.requests.post", return_value=Mock(status_code=status)
         ):
-            assert client.post(f"{_URL}/generate", json=_REQUEST).status_code == 502, (
-                status
-            )
+            response = client.post(f"{_URL}/generate", json=_REQUEST)
+            assert response.status_code == 502, status
+            # the reason is named, not a bare "unavailable"
+            assert f"HTTP {status}" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (requests.Timeout(), "did not answer in time"),
+        (requests.ConnectionError(), "could not be reached (ConnectionError)"),
+    ],
+)
+def test_generator_connection_failures_name_the_reason(
+    client, enable_ai, failure, expected
+):
+    with patch("app.ai_snippets.requests.post", side_effect=failure):
+        response = client.post(f"{_URL}/generate", json=_REQUEST)
+    assert response.status_code == 502
+    assert expected in response.json()["detail"]
 
 
 @pytest.mark.parametrize(

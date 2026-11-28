@@ -184,11 +184,10 @@ function resetLabel(key, reposition) {
 }
 
 function saveLabelOffsets(changes) {
-  return fetch(apiPath("/labels"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ labels: changes }),
-  }).then((resp) => { if (designMode) refreshHistoryState(); return resp; }).catch(() => {});
+  return saveJson("the label position", apiPath("/labels"), { labels: changes }).then((saved) => {
+    if (designMode) refreshHistoryState();
+    return saved;
+  });
 }
 
 function appendLinkEndpointDot(layer, nearNode, farNode, ifName, offset = 0, nearIsFirst = true) {
@@ -236,15 +235,8 @@ async function persistDrawings() {
     }
     lastPersistedDrawings = after;
   }
-  try {
-    await fetch(apiPath("/drawings"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ drawings }),
-    });
-  } catch (err) {
-    // best-effort - drawings already work locally even if this fails
-  }
+  // The drawings stay usable locally if this fails, but the user is told they are not stored.
+  await saveJson("the drawings", apiPath("/drawings"), { drawings });
   refreshHistoryState();
 }
 

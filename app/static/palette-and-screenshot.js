@@ -161,14 +161,13 @@ async function placeNodeAt(point) {
       await showAlert(`Failed to add node: ${(await resp.json()).detail || resp.status}`);
       return;
     }
-    await fetch(apiPath("/layout"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, x: point.x, y: point.y }),
-    });
+    const added = await resp.json().catch(() => ({}));
+    const positioned = await saveJson(`the position of "${name}"`, apiPath("/layout"), { name, x: point.x, y: point.y });
     await loadCanvas();
     fitViewToNodes();
-    setMenubarMessage(`Added "${name}".`);
+    // A failed position save has already put its reason in the menubar: do not overwrite it with "Added".
+    if (positioned) setMenubarMessage(`Added "${name}".`);
+    await showBuilderWarnings(`"${name}" was added, but`, added.warnings);
   } catch (err) {
     clearMenubarStatus();
     await showAlert(`Failed to add node: ${err}`);

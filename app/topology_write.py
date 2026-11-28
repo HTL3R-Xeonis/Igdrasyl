@@ -293,17 +293,43 @@ def _restore_on_failure(app: FastAPI, what: str) -> Iterator[None]:
     before = path.read_text(encoding="utf-8")
     try:
         yield
-    except Exception:
+    except Exception as failure:
         logger.warning(f"Failed {what}: restoring the topology file as it was")
-        path.write_text(before, encoding="utf-8")
+        try:
+            path.write_text(before, encoding="utf-8")
+        except OSError as exc:
+            # The user must not read "it failed, nothing changed" when the file may be half written.
+            logger.error(f"Could not restore {path} after failed {what}: {exc}")
+            raise RuntimeError(
+                f"Failed {what} ({failure}) and the topology file {path.name} could not be restored ({exc}) - "
+                f"check its content before the next change."
+            ) from failure
         try:
             app.state.graph = load_graph()
         except Exception as exc:
+            # app.state.graph is only replaced after a successful change, so it still matches the restored file.
             logger.warning(f"Could not reload the topology after the rollback: {exc}")
         raise
 
 
-def add_node(app: FastAPI, name: str, role: str, image: str) -> None:
+def builder_warnings(backend: Any) -> list[str]:
+    """
+    Notes of the Builder about interface names it corrected automatically during the last live change (for example a link
+    written as 'gi0/2' wired to the port 'Ethernet2'), returned once. An older Builder without the method gives none.
+    """
+    take = getattr(backend, "take_warnings", None)
+    if not callable(take):
+        return []
+    try:
+        return [str(note) for note in take()]
+    except (
+        Exception
+    ) as exc:  # the change itself succeeded, the notes are only extra information
+        logger.warning(f"Could not read the Builder's warnings: {exc}")
+        return []
+
+
+def add_node(app: FastAPI, name: str, role: str, image: str) -> list[str]:
     existing = app.state.graph.nodes if app.state.graph is not None else ()
     node_names.validate(name, existing)
     with _reserved_name(app, name), exclusive("Add node"):
@@ -315,6 +341,7 @@ def add_node(app: FastAPI, name: str, role: str, image: str) -> None:
             backend.add_node(Settings.TOPOLOGY_FILE, name, role, image)
         app.state.graph = load_graph()
         logger.info(f"Node {name!r} added")
+        return builder_warnings(backend)
 
 
 def remove_node(app: FastAPI, name: str) -> None:
@@ -330,7 +357,7 @@ def remove_node(app: FastAPI, name: str) -> None:
         logger.info(f"Node {name!r} removed")
 
 
-def add_link(app: FastAPI, node1: str, if1: str, node2: str, if2: str) -> None:
+def add_link(app: FastAPI, node1: str, if1: str, node2: str, if2: str) -> list[str]:
     with exclusive("Add link"):
         if not Settings.TOPOLOGY_FILE:
             raise RuntimeError("Select a project before editing a live topology")
@@ -340,6 +367,7 @@ def add_link(app: FastAPI, node1: str, if1: str, node2: str, if2: str) -> None:
             backend.add_link(Settings.TOPOLOGY_FILE, node1, if1, node2, if2)
         app.state.graph = load_graph()
         logger.info(f"Link {node1}:{if1} <-> {node2}:{if2} added")
+        return builder_warnings(backend)
 
 
 def remove_link(

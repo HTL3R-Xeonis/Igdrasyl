@@ -119,7 +119,8 @@ async function openConnectionSettings(filename = null) {
     connectionFields.appendChild(buildCredentialsSection());
     setPasswordHints(body.passwords_set);
     connectionLoaded = true;
-    connectionResults.textContent = "";
+    // A damaged passwords file (set aside by the server) must not look like "no password was ever stored".
+    connectionResults.textContent = body.credentials_problem || "";
     updateSettingsActions();
     await refreshSettingsPreview();
   } catch (error) { connectionResults.textContent = error.message; }
@@ -309,7 +310,13 @@ async function enterHost(filename, isActive) {
 
   document.getElementById("landing-host-grid").textContent = `Restarting into "${filename}"…`;
   try {
-    await fetch(`/settings-profiles/${encodeURIComponent(filename)}/activate`, { method: "POST" });
+    const activation = await fetch(`/settings-profiles/${encodeURIComponent(filename)}/activate`, { method: "POST" });
+    if (!activation.ok) {
+      // The server answered and refused: nothing restarts, so waiting for it to come back would only hide the reason.
+      await showAlert(`Could not switch to "${filename}": ${await responseReason(activation)}`, { title: "Switch host" });
+      await loadLandingHostGrid();
+      return;
+    }
   } catch (err) {
     // Expected: the server process re-execs itself shortly after
     // responding (see restart_into_profile), which can drop this
@@ -361,11 +368,23 @@ document.getElementById("reload-gns3-btn").addEventListener("click", async () =>
   try {
     const resp = await fetch("/project/reload-gns3", { method: "POST" });
     if (!resp.ok) {
-      setMenubarMessage(`Reload failed: ${(await resp.json()).detail || resp.status}`);
+      setMenubarMessage(`Reload failed: ${await responseReason(resp)}`);
       return;
     }
+    const reloaded = await resp.json();
     await loadCanvas();
-    setMenubarMessage("GNS3 project reloaded.");
+    const failedNodes = reloaded.failed_nodes || [];
+    if (failedNodes.length) {
+      // The project is open again, but these nodes were running before and are stopped now.
+      await showAlert(
+        `The GNS3 project was reloaded, but ${failedNodes.length} node(s) did not start again:\n\n` +
+        failedNodes.map((node) => `${node.name}: ${node.reason}`).join("\n"),
+        { title: "Reload GNS3 project" }
+      );
+      setMenubarMessage(`GNS3 project reloaded - failed to restart: ${failedNodes.map((node) => node.name).join(", ")}.`, { error: true });
+    } else {
+      setMenubarMessage("GNS3 project reloaded.");
+    }
   } catch (err) {
     setMenubarMessage(`Reload failed: ${err}`);
   }

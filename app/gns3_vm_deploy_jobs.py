@@ -58,8 +58,18 @@ def _find_existing_vm(app: FastAPI):
         return configured
     vm = esxi.find_gns3_vm()
     if vm is not None:
-        logger.info(f"Detected existing GNS3 VM '{vm.name}'")
+        configured_name = Settings.ESXI.GNS3_VM_NAME
         Settings.ESXI.GNS3_VM_NAME = vm.name
+        if vm.name != configured_name:
+            # The configured name is replaced for this run only: say so on screen and in the log, not just quietly.
+            notice = (
+                f"The configured GNS3 VM name {configured_name!r} was not found; using the detected VM {vm.name!r} "
+                f"for now - set esxi.gns3_vm_name in the host settings to make it permanent."
+            )
+            logger.warning(notice)
+            notices = getattr(app.state, "startup_notices", None)
+            if notices is not None and notice not in notices:
+                notices.append(notice)
     return vm
 
 
@@ -197,8 +207,10 @@ def run_deploy_job(
             )
             if app.state.project_id is not None:
                 app.state.startup_warning = None
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning(
+                f"GNS3 VM deploy job {job.id}: could not resolve the GNS3 project afterwards: {exc}"
+            )
 
         job.status = "done"
         logger.info(f"GNS3 VM deploy job {job.id} finished: {ip_address}")

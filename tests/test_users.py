@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from app import users
@@ -135,6 +137,95 @@ def test_an_existing_user_json_without_the_field_reads_back_as_all(tmp_path):
     )
     assert users.list_users()[0]["allowed_hosts"] == "ALL"
     assert users.get_user("alice")["allowed_hosts"] == "ALL"
+
+
+def _legacy_file(tmp_path):
+    store = tmp_path / "users.json"
+    store.write_text(
+        json.dumps(
+            {
+                "alice": {"password_hash": "x", "role": "user", "created_at": 1.0},
+                "bob": {
+                    "password_hash": "x",
+                    "role": "user",
+                    "created_at": 1.0,
+                    "allowed_hosts": ["lab-a.yml"],
+                },
+            }
+        )
+    )
+    return store
+
+
+def test_migration_writes_the_legacy_meaning_explicitly_and_keeps_access(tmp_path):
+    store = _legacy_file(tmp_path)
+
+    assert users.migrate_legacy_allowed_hosts() == ["alice"]
+
+    stored = json.loads(store.read_text())
+    assert stored["alice"]["allowed_hosts"] == "ALL"
+    assert stored["bob"]["allowed_hosts"] == ["lab-a.yml"]
+    assert users.can_access_host("alice", "anything.yml")
+    assert users.can_access_host("bob", "lab-a.yml")
+    assert not users.can_access_host("bob", "lab-b.yml")
+
+
+def test_migration_runs_once_and_a_later_missing_field_grants_no_host(tmp_path):
+    store = _legacy_file(tmp_path)
+    users.migrate_legacy_allowed_hosts()
+    assert users.migrate_legacy_allowed_hosts() == []
+
+    # A hand-edited entry (or one from another tool) without the field, after the migration.
+    stored = json.loads(store.read_text())
+    stored["carol"] = {"password_hash": "x", "role": "user", "created_at": 2.0}
+    store.write_text(json.dumps(stored))
+
+    assert users.migrate_legacy_allowed_hosts() == []
+    assert users.get_user("carol")["allowed_hosts"] == []
+    assert not users.can_access_host("carol", "lab-a.yml")
+    assert users.can_access_host("alice", "lab-a.yml")  # migrated account unchanged
+
+
+def test_bootstrap_runs_the_migration_and_new_accounts_store_the_field(tmp_path):
+    store = _legacy_file(tmp_path)
+    assert users.ensure_bootstrap_admin() is None  # accounts exist, nothing created
+    assert json.loads(store.read_text())["alice"]["allowed_hosts"] == "ALL"
+
+    users.create_user("dave", "correct-horse", "user", allowed_hosts=[])
+    assert json.loads(store.read_text())["dave"]["allowed_hosts"] == []
+
+
+def test_a_fresh_bootstrap_admin_has_an_explicit_allowed_hosts(tmp_path):
+    users.ensure_bootstrap_admin()
+    assert (
+        json.loads((tmp_path / "users.json").read_text())["admin"]["allowed_hosts"]
+        == "ALL"
+    )
+
+
+def test_a_malformed_allowed_hosts_value_grants_nothing_not_a_substring_match(tmp_path):
+    store = tmp_path / "users.json"
+    store.write_text(
+        json.dumps(
+            {
+                "$schema_version": 2,
+                "eve": {
+                    "password_hash": "x",
+                    "role": "user",
+                    "created_at": 1.0,
+                    "allowed_hosts": "lab-a.yml",
+                },
+            }
+        )
+    )
+    assert users.get_user("eve")["allowed_hosts"] == []
+    assert not users.can_access_host("eve", "lab-a.yml")
+    assert not users.can_access_host({"role": "user"}, "lab-a.yml")
+
+
+def test_the_schema_marker_is_not_listed_as_a_user(tmp_path):
+    users.create_user("alice", "correct-horse", "user")
+    assert [u["username"] for u in users.list_users()] == ["alice"]
 
 
 def test_set_allowed_hosts_round_trips_and_validates():

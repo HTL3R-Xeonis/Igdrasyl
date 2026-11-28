@@ -20,6 +20,7 @@ from pathlib import Path
 from threading import Lock
 
 from fastapi import Depends, HTTPException, Request
+from loguru import logger
 
 from app import users
 
@@ -53,8 +54,8 @@ def _secret() -> bytes:
             path.write_text(generated.hex())
             try:
                 os.chmod(path, 0o600)
-            except OSError:
-                pass
+            except OSError as exc:
+                logger.warning(f"Could not restrict {path} to its owner (0600): {exc}")
             _cached_secret = generated
         return _cached_secret
 

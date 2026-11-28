@@ -72,17 +72,14 @@ async function refreshLiveLinks() {
     liveLinksByPair = {};
     return;
   }
-  try {
-    const links = await fetch("/links").then((r) => (r.ok ? r.json() : []));
-    liveLinksData = {};
-    liveLinksByPair = {};
-    for (const link of links) {
-      liveLinksData[linkKey(link.node1, link.port1 || link.if1, link.node2, link.port2 || link.if2)] = link;
-      (liveLinksByPair[linkPairKey(link.node1, link.node2)] ||= []).push(link);
-    }
-  } catch (err) {
-    liveLinksData = {};
-    liveLinksByPair = {};
+  // A failed read leaves the list empty, but says so - an empty list must not pass for "no live links".
+  const result = await fetchJsonOrWarn("the live links", "/links", []);
+  const links = Array.isArray(result.data) ? result.data : [];
+  liveLinksData = {};
+  liveLinksByPair = {};
+  for (const link of links) {
+    liveLinksData[linkKey(link.node1, link.port1 || link.if1, link.node2, link.port2 || link.if2)] = link;
+    (liveLinksByPair[linkPairKey(link.node1, link.node2)] ||= []).push(link);
   }
   updateStatusBar();
 }
@@ -159,12 +156,34 @@ async function applyLinkOptions(values) {
     await showAlert(`Couldn't set the link conditions: ${err}`, { title: "Link conditions" });
   }
 }
-document.getElementById("lo-apply").addEventListener("click", () => {
-  const num = (id) => parseInt(document.getElementById(id).value, 10) || 0;
-  applyLinkOptions({
-    delay_ms: num("lo-delay"), jitter_ms: num("lo-jitter"), loss_percent: num("lo-loss"),
-    corrupt_percent: num("lo-corrupt"), suspended: document.getElementById("lo-suspend").checked,
-  });
+// A link condition field: empty means "no impairment" (0), but text that is not a whole number inside the field's own
+// min/max is refused with the field named - it must not silently turn into 0 and switch an impairment off.
+function readLinkCondition(id) {
+  const input = document.getElementById(id);
+  const text = input.value.trim();
+  const label = input.parentElement.firstChild.textContent.trim();
+  // A number field holding text it cannot parse reports value "" - that is bad input, not an empty field.
+  if (input.validity.badInput) throw new Error(`${label} is not a number.`);
+  if (text === "") return 0;
+  const value = Number(text);
+  if (!Number.isInteger(value) || value < Number(input.min) || value > Number(input.max)) {
+    throw new Error(`${label} must be a whole number from ${input.min} to ${input.max}.`);
+  }
+  return value;
+}
+document.getElementById("lo-apply").addEventListener("click", async () => {
+  let values;
+  try {
+    values = {
+      delay_ms: readLinkCondition("lo-delay"), jitter_ms: readLinkCondition("lo-jitter"),
+      loss_percent: readLinkCondition("lo-loss"), corrupt_percent: readLinkCondition("lo-corrupt"),
+      suspended: document.getElementById("lo-suspend").checked,
+    };
+  } catch (err) {
+    await showAlert(err.message, { title: "Link conditions" });
+    return;
+  }
+  applyLinkOptions(values);
 });
 document.getElementById("lo-reset").addEventListener("click", () => {
   applyLinkOptions({ delay_ms: 0, jitter_ms: 0, loss_percent: 0, corrupt_percent: 0, suspended: false });
