@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -248,36 +248,52 @@ _PENDING_NAMES: set[str] = set()  # lower-cased names of nodes being added right
 _PENDING_LOCK = threading.Lock()
 
 
-@contextmanager
-def _reserved_name(app: FastAPI, name: str) -> Iterator[None]:
+def _check_name_free(app: FastAPI, key: str, name: str) -> None:
+    """Raises ValueError when the (lower-cased) name is in the topology or being added. Call with _PENDING_LOCK held."""
+    existing = (
+        {n.lower() for n in app.state.graph.nodes}
+        if getattr(app.state, "graph", None) is not None
+        else set()
+    )
+    if key in existing:
+        raise ValueError(f"a node named {name!r} already exists")
+    if key in _PENDING_NAMES:
+        raise ValueError(
+            f"a node named {name!r} is just being deployed - pick another name"
+        )
+
+
+def reserve_name(app: FastAPI, name: str) -> str:
     """
-    Claims a node name the moment the request arrives - before it may have to
-    wait for the live lock - so a second "Add node" with the same name is turned
-    down at once, even while the first is still deploying and not yet in the
-    topology. Case-insensitive, like ESXi VM names effectively are.
-    :raises ValueError: the name is empty, in the topology, or being added
+    Validates a new node's name and claims it, the moment the request arrives - before it may have to wait for the live
+    lock - so a second "Add node" with the same name is turned down at once, even while the first is still deploying and
+    not yet in the topology. Case-insensitive, like ESXi VM names effectively are. Hand the returned key to release_name().
+    :raises ValueError: the name is not valid, is in the topology, or is being added
     """
+    existing = app.state.graph.nodes if app.state.graph is not None else ()
+    node_names.validate(name, existing)
     key = name.strip().lower()
     if not key:
         raise ValueError("name must not be empty")
     with _PENDING_LOCK:
-        existing = (
-            {n.lower() for n in app.state.graph.nodes}
-            if getattr(app.state, "graph", None) is not None
-            else set()
-        )
-        if key in existing:
-            raise ValueError(f"a node named {name!r} already exists")
-        if key in _PENDING_NAMES:
-            raise ValueError(
-                f"a node named {name!r} is just being deployed - pick another name"
-            )
+        _check_name_free(app, key, name)
         _PENDING_NAMES.add(key)
+    return key
+
+
+def release_name(key: str) -> None:
+    with _PENDING_LOCK:
+        _PENDING_NAMES.discard(key)
+
+
+@contextmanager
+def _reserved_name(app: FastAPI, name: str) -> Iterator[None]:
+    """reserve_name() for the length of a with block."""
+    key = reserve_name(app, name)
     try:
         yield
     finally:
-        with _PENDING_LOCK:
-            _PENDING_NAMES.discard(key)
+        release_name(key)
 
 
 @contextmanager
@@ -329,10 +345,19 @@ def builder_warnings(backend: Any) -> list[str]:
         return []
 
 
-def add_node(app: FastAPI, name: str, role: str, image: str) -> list[str]:
+def add_node(
+    app: FastAPI, name: str, role: str, image: str, *, name_reserved: bool = False
+) -> list[str]:
+    """
+    Adds the node and deploys it live (slow). `name_reserved`: the caller already holds the name through reserve_name()
+    (a background job that reserved it when the request arrived) and releases it itself.
+    """
     existing = app.state.graph.nodes if app.state.graph is not None else ()
     node_names.validate(name, existing)
-    with _reserved_name(app, name), exclusive("Add node"):
+    with (
+        nullcontext() if name_reserved else _reserved_name(app, name),
+        exclusive("Add node"),
+    ):
         if not Settings.TOPOLOGY_FILE:
             raise RuntimeError("Select a project before editing a live topology")
         logger.info(f"Adding node {name!r} (role {role}, image {image!r}) live")

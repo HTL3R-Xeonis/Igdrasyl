@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import requests
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from src.graph.environment import Environment
@@ -13,6 +13,7 @@ from src.graph.environment import Environment
 from app import (
     capture,
     design,
+    edit_jobs,
     esxi_ports,
     esxi_serial,
     label_layout,
@@ -260,14 +261,32 @@ def _ok_with_warnings(warnings: list[str]) -> dict[str, Any]:
 
 
 @app.post("/nodes")
-def add_node(request: AddNodeRequest) -> dict[str, Any]:
+def add_node(request: AddNodeRequest, response: Response) -> dict[str, Any]:
     """
     Adds a node to the topology YAML and deploys it live. Slow (a real
     deploy call) and disruptive - briefly interrupts every already-
     running ESXi-bridged Cloud connection, even for this one node (see
     TopologyBackend.add_node's own docstring) - the frontend confirms
     this with the user before calling here.
+
+    With "background": true the deploy runs as a job (app/edit_jobs.py): the answer is 202 {"job_id", "status"} at once
+    (a bad or taken name is still a 400) and GET /node-jobs/{job_id} tells how it went. Without it the request waits for
+    the deploy and answers as before - but a gateway or proxy may give up on a long one, so pages use the job.
     """
+    if request.background:
+        try:
+            position = (
+                (request.x, request.y)
+                if request.x is not None and request.y is not None
+                else None
+            )
+            job = edit_jobs.start_add_node(
+                app, request.name, request.role, request.image, position
+            )
+        except ValueError as exc:
+            raise HTTPException(400, template_health.explain(str(exc))) from exc
+        response.status_code = 202
+        return {"job_id": job.id, "status": job.status}
     try:
         warnings = topology_write.add_node(
             app, request.name, request.role, request.image
@@ -288,6 +307,38 @@ def remove_node(name: str) -> dict[str, str]:
     except LIVE_WRITE_ERRORS as exc:
         raise HTTPException(502, str(exc)) from exc
     return {"status": "ok"}
+
+
+@app.get("/node-jobs/current")
+def current_node_job() -> dict[str, Any]:
+    """
+    The live node change a page that was left or reloaded meanwhile should pick up again: the one still running, or the one
+    that finished unseen (see edit_jobs.current_edit_job). {"job_id": null} when there is none.
+    """
+    job = edit_jobs.current_edit_job(app)
+    if job is None:
+        return {"job_id": None}
+    return job.as_dict()
+
+
+@app.post("/node-jobs/{job_id}/acknowledge")
+def acknowledge_node_job(job_id: str) -> dict[str, bool]:
+    """A page has shown the end of the job: it is not offered to pages that open later."""
+    job = edit_jobs.get_job(app, job_id)
+    if job is None:
+        raise HTTPException(404, f"no node job {job_id!r}")
+    if job.status != "running":
+        job.acknowledged = True
+    return {"ok": True}
+
+
+@app.get("/node-jobs/{job_id}")
+def node_job_status(job_id: str) -> dict[str, Any]:
+    """Poll target of POST /nodes with "background": status running/done/error, the elapsed time, and the reason or warnings."""
+    job = edit_jobs.get_job(app, job_id)
+    if job is None:
+        raise HTTPException(404, f"no node job {job_id!r}")
+    return job.as_dict()
 
 
 @app.post("/links")

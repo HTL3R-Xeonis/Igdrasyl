@@ -26,7 +26,13 @@ def _scripts() -> list[Path]:
 #   status bar), and the optional login hints of the note dialog (the note itself works without them).
 #   import-and-generate.js: 1 - the acknowledgement that a deploy's end was shown (pollImportJob): when it fails (a read-only
 #   user may not POST, the server is gone) the only effect is that the next page that opens is offered the result once more.
-_EMPTY_CATCH_ALLOWED = {"canvas-state.js": 4, "import-and-generate.js": 1}
+#   palette-and-screenshot.js: 1 - the same acknowledgement for a live "Add node" job (acknowledgeNodeJob): the node is on the
+#   canvas whatever it answers; the worst case is that a page opened later is offered the finished job once more.
+_EMPTY_CATCH_ALLOWED = {
+    "canvas-state.js": 4,
+    "import-and-generate.js": 1,
+    "palette-and-screenshot.js": 1,
+}
 _EMPTY_CATCH = re.compile(
     r"\.catch\(\s*(?:\(\s*\w*\s*\)|\w+)?\s*=>\s*(?:\{\s*\}|undefined)\s*\)"
 )
@@ -46,10 +52,12 @@ def test_no_new_empty_catch_handlers_in_the_frontend():
 
 # Statements that send a request and drop the answer (file -> how many), all of them "POST /reload": the server
 # re-resolves its startup state, and the loadCanvas() right after reports whatever is still wrong. The one in
-# import-and-generate.js is the acknowledgement of a deploy's end (see the empty-catch note above): nothing depends on its answer.
+# import-and-generate.js and palette-and-screenshot.js are the acknowledgements of a deploy's / an Add-node job's end (see the
+# empty-catch note above): nothing depends on their answer.
 _UNCHECKED_FETCH_ALLOWED = {
     "canvas-state.js": 2,
     "import-and-generate.js": 1,
+    "palette-and-screenshot.js": 1,
     "projects.js": 2,
 }
 
@@ -188,3 +196,15 @@ def test_a_failed_answer_is_never_read_as_json_directly_in_the_frontend():
     assert not found, (
         f"use `await responseReason(resp)` instead of `(await resp.json()).detail`: {found}"
     )
+
+
+def test_the_live_add_node_runs_as_a_job_the_page_follows():
+    """A live add deploys the whole project and can run past the gateway's timeout: the page must not wait on one request."""
+    script = read_app_js()
+    assert (
+        "background: !designMode" in script
+        or "const background = !designMode" in script
+    )
+    assert "async function waitForNodeJob(" in script
+    assert "async function resumeRunningNodeJob(" in script
+    assert "resumeRunningNodeJob();" in script

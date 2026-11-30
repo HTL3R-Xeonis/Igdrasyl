@@ -65,6 +65,13 @@ class AddNodeRequest(BaseModel):
     name: str
     role: str
     image: str
+    # POST /nodes only: true = start the live add as a background job and answer 202 with its id at once (see
+    # app/edit_jobs.py); false = the request returns when the node is deployed, as before.
+    background: bool = False
+    # Where the page dropped the node. With "background" the job saves it after the deploy, so a page that was left
+    # meanwhile still finds the node where it was put.
+    x: float | None = None
+    y: float | None = None
 
 
 class AddLinkRequest(BaseModel):

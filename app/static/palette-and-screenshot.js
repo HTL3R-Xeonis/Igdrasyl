@@ -101,6 +101,100 @@ function clearPlacementMode() {
 
 // Names of nodes whose "Add" is still deploying: not in nodesData yet, but taken.
 const pendingNodeNames = new Set();
+
+// A live "Add node" deploys the whole project again and can take many minutes, so the server runs it as a job
+// (POST /nodes with "background", see app/edit_jobs.py) and this page polls it. Jobs this page is already following.
+const watchedNodeJobs = new Set();
+const NODE_JOB_POLL_MS = 2000;
+// Polls that may fail one after the other (a restarting backend, a flaky hop) before the wait is given up.
+const NODE_JOB_MAX_FAILED_POLLS = 15;
+
+function formatElapsedSeconds(seconds) {
+  const total = Math.max(0, Math.round(seconds || 0));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+// Tells the server a page has shown the end of the job, so a page that opens later is not offered it again. Nothing
+// depends on the answer (a read-only user may not POST, the server may be gone): the worst case is that the next page
+// that opens is offered the result once more.
+function acknowledgeNodeJob(jobId) {
+  fetch(`/node-jobs/${jobId}/acknowledge`, { method: "POST" }).catch(() => {});
+}
+
+// Waits until the job is over: resolves with the finished job ({status: "done", warnings?}), throws an Error whose message
+// is the reason when it failed or could not be followed any more (then the node may still have been added - say so).
+async function waitForNodeJob(jobId, name) {
+  watchedNodeJobs.add(jobId);
+  let failedPolls = 0;
+  try {
+    for (;;) {
+      await new Promise((resolve) => setTimeout(resolve, NODE_JOB_POLL_MS));
+      let resp;
+      try {
+        resp = await fetch(`/node-jobs/${jobId}`, { cache: "no-store" });
+      } catch (err) {
+        if (++failedPolls > NODE_JOB_MAX_FAILED_POLLS) {
+          throw new Error(`the server cannot be reached (${err.message || err}); reload the page to see whether "${name}" was added`);
+        }
+        continue;
+      }
+      if (resp.status === 404) {
+        throw new Error(`the server no longer knows this job, it was probably restarted; reload the page to see whether "${name}" was added`);
+      }
+      if (!resp.ok) {
+        if (++failedPolls > NODE_JOB_MAX_FAILED_POLLS) {
+          throw new Error(`the progress could not be read (${await responseReason(resp)}); reload the page to see whether "${name}" was added`);
+        }
+        continue;
+      }
+      failedPolls = 0;
+      const job = await resp.json();
+      if (job.status === "running") {
+        setMenubarBusy(`Adding "${name}" (deploying live, ${formatElapsedSeconds(job.elapsed_seconds)}, may take a while)…`);
+        continue;
+      }
+      acknowledgeNodeJob(jobId);
+      if (job.status === "error") throw new Error(job.error || "the deploy failed");
+      return job;
+    }
+  } finally {
+    watchedNodeJobs.delete(jobId);
+  }
+}
+
+// A page that was left or reloaded while a node was being added: picks the job up again (still running, or finished while
+// nobody was looking - a failure must not go unseen) and shows its end.
+async function resumeRunningNodeJob() {
+  let current;
+  try {
+    const resp = await fetch("/node-jobs/current", { cache: "no-store" });
+    if (!resp.ok) return;
+    current = await resp.json();
+  } catch (error) {
+    return;
+  }
+  if (!current || !current.job_id || watchedNodeJobs.has(current.job_id)) return;
+  const name = current.label || "node";
+  pendingNodeNames.add(name);
+  try {
+    let job = current;
+    if (current.status === "running") {
+      setMenubarBusy(`Adding "${name}" (deploying live, ${formatElapsedSeconds(current.elapsed_seconds)}, may take a while)…`);
+      job = await waitForNodeJob(current.job_id, name);
+    } else {
+      acknowledgeNodeJob(current.job_id);
+      if (current.status === "error") throw new Error(current.error || "the deploy failed");
+    }
+    await loadCanvas();
+    setMenubarMessage(`Added "${name}".`);
+    await showBuilderWarnings(`"${name}" was added, but`, job.warnings);
+  } catch (err) {
+    clearMenubarStatus();
+    await showAlert(`Failed to add node "${name}": ${err.message || err}`);
+  } finally {
+    pendingNodeNames.delete(name);
+  }
+}
 function nodeNameTaken(name) {
   const key = name.trim().toLowerCase();
   return Object.keys(nodesData).some((n) => n.toLowerCase() === key) ||
@@ -151,18 +245,27 @@ async function placeNodeAt(point) {
   setMenubarBusy(designMode ? `Adding "${name}"…` : `Adding "${name}" (deploying live, may take a while)…`);
   pendingNodeNames.add(name);
   try {
+    // Live: the server runs the deploy as a job and saves the position itself when it is done, so leaving this page
+    // loses nothing. The design canvas only edits a sketch and answers at once.
+    const background = !designMode;
     const resp = await fetch(apiPath("/nodes"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, role, image }),
+      body: JSON.stringify({ name, role, image, background, x: point.x, y: point.y }),
     });
     if (!resp.ok) {
       clearMenubarStatus();
       await showAlert(`Failed to add node: ${await responseReason(resp)}`);
       return;
     }
-    const added = await resp.json().catch(() => ({}));
-    const positioned = await saveJson(`the position of "${name}"`, apiPath("/layout"), { name, x: point.x, y: point.y });
+    let added = await resp.json().catch(() => ({}));
+    let positioned = false;
+    if (resp.status === 202 && added.job_id) {
+      added = await waitForNodeJob(added.job_id, name);
+      positioned = true;
+    } else {
+      positioned = await saveJson(`the position of "${name}"`, apiPath("/layout"), { name, x: point.x, y: point.y });
+    }
     await loadCanvas();
     fitViewToNodes();
     // A failed position save has already put its reason in the menubar: do not overwrite it with "Added".
@@ -170,7 +273,7 @@ async function placeNodeAt(point) {
     await showBuilderWarnings(`"${name}" was added, but`, added.warnings);
   } catch (err) {
     clearMenubarStatus();
-    await showAlert(`Failed to add node: ${err}`);
+    await showAlert(`Failed to add node: ${err.message || err}`);
   } finally {
     pendingNodeNames.delete(name);
   }

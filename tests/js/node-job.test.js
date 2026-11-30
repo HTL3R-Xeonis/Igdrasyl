@@ -1,0 +1,156 @@
+"use strict";
+
+// The page side of a live "Add node" that runs as a server job (palette-and-screenshot.js): polling it, showing its end,
+// picking it up again after the page was left.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+function slice(file, from, toSignature) {
+  const source = fs.readFileSync(`app/static/${file}`, "utf8");
+  const start = source.indexOf(from);
+  assert.ok(start >= 0, `${from} not found in ${file}`);
+  const signatureAt = source.indexOf(toSignature, start);
+  assert.ok(signatureAt >= 0, `${toSignature} not found in ${file}`);
+  return source.slice(start, source.indexOf("\n}\n", signatureAt) + 3);
+}
+
+function load(script) {
+  const log = { busy: [], messages: [], alerts: [], cleared: 0, loaded: 0, warnings: [], acks: [] };
+  const sandbox = {
+    setMenubarBusy: (text) => log.busy.push(text),
+    setMenubarMessage: (text) => log.messages.push(text),
+    clearMenubarStatus: () => { log.cleared += 1; },
+    showAlert: async (text) => { log.alerts.push(text); },
+    loadCanvas: async () => { log.loaded += 1; },
+    showBuilderWarnings: async (lead, warnings) => { log.warnings.push([lead, warnings]); },
+    pendingNodeNames: new Set(),
+    setTimeout: (fn) => { fn(); return 0; }, // no real waiting between polls
+    Promise, Error, Math, String, Set,
+    ...script,
+  };
+  const core = slice("core.js", "async function responseReason(", "async function responseReason(");
+  const code = slice("palette-and-screenshot.js", "const watchedNodeJobs", "async function resumeRunningNodeJob(");
+  vm.runInNewContext(
+    core + "\n" + code + "\nthis.api = { waitForNodeJob, resumeRunningNodeJob, watchedNodeJobs, formatElapsedSeconds };",
+    sandbox,
+  );
+  return { api: sandbox.api, log, sandbox };
+}
+
+const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
+
+// answers in order per URL; a function answer is called, an Error is thrown (the network is gone)
+function scripted(log, answers) {
+  const queues = Object.fromEntries(Object.entries(answers).map(([url, list]) => [url, [...list]]));
+  return async (url, options) => {
+    if (options && options.method === "POST" && url.endsWith("/acknowledge")) {
+      log.acks.push(url);
+      return json(200, { ok: true });
+    }
+    const queue = queues[url];
+    assert.ok(queue && queue.length, `unexpected request ${url}`);
+    const next = queue.length > 1 ? queue.shift() : queue[0];
+    if (next instanceof Error) throw next;
+    return next;
+  };
+}
+
+test("the elapsed time is shown as minutes and seconds", () => {
+  const { api } = load({ fetch: async () => json(200, {}) });
+  assert.equal(api.formatElapsedSeconds(0), "0:00");
+  assert.equal(api.formatElapsedSeconds(75), "1:15");
+  assert.equal(api.formatElapsedSeconds(undefined), "0:00");
+});
+
+test("waitForNodeJob follows the job until it is done and acknowledges its end", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/j1": [
+      json(200, { status: "running", elapsed_seconds: 5 }),
+      json(200, { status: "running", elapsed_seconds: 330 }),
+      json(200, { status: "done", warnings: ["port corrected"] }),
+    ],
+  });
+  const job = await world.api.waitForNodeJob("j1", "PC6");
+  assert.equal(job.status, "done");
+  assert.deepEqual(job.warnings, ["port corrected"]);
+  assert.match(world.log.busy[0], /Adding "PC6" \(deploying live, 0:05/);
+  assert.match(world.log.busy[1], /5:30/);
+  assert.deepEqual(world.log.acks, ["/node-jobs/j1/acknowledge"]);
+  assert.equal(world.api.watchedNodeJobs.size, 0);
+});
+
+test("a failed job throws the server's reason and is acknowledged", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/j2": [json(200, { status: "error", error: "Image not found", error_status: 400 })],
+  });
+  await assert.rejects(() => world.api.waitForNodeJob("j2", "PC6"), /Image not found/);
+  assert.equal(world.log.acks.length, 1);
+});
+
+test("a job the server does not know any more says so and does not claim a result", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, { "/node-jobs/j3": [json(404, { detail: "no node job" })] });
+  await assert.rejects(() => world.api.waitForNodeJob("j3", "PC6"), /probably restarted.*PC6/);
+});
+
+test("a few failed polls (a restarting backend) do not end the wait", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/j4": [new TypeError("Failed to fetch"), json(502, null), json(200, { status: "done" })],
+  });
+  const job = await world.api.waitForNodeJob("j4", "PC6");
+  assert.equal(job.status, "done");
+});
+
+test("polls that keep failing end the wait with a reason that tells to reload", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, { "/node-jobs/j5": [new TypeError("Failed to fetch")] });
+  await assert.rejects(() => world.api.waitForNodeJob("j5", "PC6"), /cannot be reached.*reload the page.*PC6/);
+});
+
+test("a returning page with no job does nothing", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, { "/node-jobs/current": [json(200, { job_id: null })] });
+  await world.api.resumeRunningNodeJob();
+  assert.deepEqual([world.log.busy, world.log.messages, world.log.alerts], [[], [], []]);
+  assert.equal(world.log.loaded, 0);
+});
+
+test("a returning page waits for the running job, then shows the node", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/current": [json(200, { job_id: "j6", label: "PC6", status: "running", elapsed_seconds: 100 })],
+    "/node-jobs/j6": [json(200, { status: "done" })],
+  });
+  await world.api.resumeRunningNodeJob();
+  assert.match(world.log.busy[0], /Adding "PC6" \(deploying live, 1:40/);
+  assert.equal(world.log.loaded, 1);
+  assert.deepEqual(world.log.messages, ['Added "PC6".']);
+  assert.equal(world.sandbox.pendingNodeNames.size, 0);
+});
+
+test("a job that failed while nobody looked is shown to the next page that opens", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/current": [json(200, { job_id: "j7", label: "PC7", status: "error", error: "deploy failed", error_status: 502 })],
+  });
+  await world.api.resumeRunningNodeJob();
+  assert.equal(world.log.alerts.length, 1);
+  assert.match(world.log.alerts[0], /Failed to add node "PC7": deploy failed/);
+  assert.equal(world.log.acks.length, 1);
+  assert.equal(world.log.loaded, 0);
+});
+
+test("a job this page already follows is not followed twice", async () => {
+  const world = load({});
+  world.api.watchedNodeJobs.add("j8");
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/current": [json(200, { job_id: "j8", label: "PC8", status: "running", elapsed_seconds: 1 })],
+  });
+  await world.api.resumeRunningNodeJob();
+  assert.deepEqual(world.log.busy, []);
+});
