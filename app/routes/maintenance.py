@@ -84,7 +84,7 @@ def fix_suggestion_status(job_id: str) -> dict[str, Any]:
 
 
 class OrphanItem(BaseModel):
-    type: Literal["gns3_node", "esxi_vm"]
+    type: Literal["gns3_node", "esxi_vm", "esxi_port_group"]
     name: str
     reason: str = ""
 

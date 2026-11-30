@@ -122,13 +122,14 @@ def test_delete_orphans_passes_the_reviewed_list_to_the_backend(client, app_stat
     orphans = [
         {"type": "gns3_node", "name": "LEFTOVER", "reason": "r"},
         {"type": "esxi_vm", "name": "OLD_VM", "reason": "r"},
+        {"type": "esxi_port_group", "name": "zz-a_eth1", "reason": "r"},
     ]
 
     with patch("app.maintenance.get_or_create_backend", return_value=backend):
         resp = client.post("/maintenance/orphans/delete", json={"orphans": orphans})
 
     assert resp.status_code == 200, resp.text
-    assert resp.json() == {"deleted": 2}
+    assert resp.json() == {"deleted": 3}
     backend.delete_orphans.assert_called_once_with(Settings.TOPOLOGY_FILE, orphans)
 
 

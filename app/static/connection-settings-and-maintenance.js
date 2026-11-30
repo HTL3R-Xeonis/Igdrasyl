@@ -667,13 +667,13 @@ document.getElementById("find-orphans-btn").addEventListener("click", async () =
     const { orphans } = await maintenanceRequest("/maintenance/orphans");
     if (!orphans.length) {
       setMenubarMessage("No orphans found.");
-      await showAlert("No orphans found - every live node and tool-created VM is in the topology file.", { title: "Find Orphans" });
+      await showAlert("No orphans found - every live node and tool-created VM is in the topology file, and no ESXi port group is left unused.", { title: "Find Orphans" });
       return;
     }
     setMenubarMessage(`${orphans.length} orphan(s) found.`);
     const confirmed = await showConfirm(
       `${orphans.map((o) => `[${o.type}] ${o.name}`).join("\n")}\n\n` +
-      `These exist live but no node in the topology file describes them. ` +
+      `These exist live but nothing in the topology file describes them (an [esxi_port_group] is one that no VM adapter uses). ` +
       `Permanently delete ${orphans.length === 1 ? "it" : "all of them"}? This cannot be undone.`,
       { title: `${orphans.length} Orphan(s) Found`, confirmLabel: "Delete", danger: true }
     );

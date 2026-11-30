@@ -307,8 +307,13 @@ reason until it is reachable, and the app connects by itself afterwards (10 s be
   Cloud nodes, so the dialog asks for it separately
   (`POST /maintenance/verify` with `fix_vlan_subinterfaces`). "Find Orphans…" lists
   live GNS3 nodes and tool-created ESXi VMs that no node in the topology
-  file describes anymore - what a partially failed live delete leaves behind
-  - and can delete them after a second, explicit confirmation (irreversible).
+  file describes anymore - what a partially failed live delete leaves behind -
+  and the unused ESXi port groups (type `esxi_port_group`: on the tool's
+  vSwitch, no VM adapter and no host port on them, not the trunk, not part of
+  the topology; what node removals before Builder deleted a node's port groups
+  itself left behind). It can delete them after a second, explicit
+  confirmation (irreversible); a port group is checked again right before it
+  is deleted.
 - **Suggest fix** appears on failed Health Check rows that identify a device or link. Pick a target and
   optionally describe your goal. The Operator sends the failed check, target role and image, and adjacent
   links to the configured generator service (Mimyr). Review its explanation, warnings and commands before
@@ -1208,7 +1213,7 @@ same restart flow as host changes. Import and live edits require a selected proj
 - `POST /maintenance/verify` (`{"fix": bool}`; returns the repairs applied
   and every check's result), `GET /maintenance/orphans`, `POST
   /maintenance/orphans/delete` (`{"orphans": [{"type": "gns3_node" |
-  "esxi_vm", "name": ...}]}`, permanent) - see Architecture above.
+  "esxi_vm" | "esxi_port_group", "name": ...}]}`, permanent) - see Architecture above.
 - `POST /maintenance/connectivity-test`, `GET
   /maintenance/connectivity-test/{job_id}` (see Architecture above).
 - `POST /gns3-vm/deploy`, `GET /gns3-vm/deploy/{job_id}`, `POST /gns3-vm/start`
