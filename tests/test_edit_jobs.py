@@ -227,3 +227,26 @@ def test_a_position_that_cannot_be_saved_is_a_warning_not_a_failed_add(
     assert body["status"] == "done"
     assert "position" in body["warnings"][0] and "disk full" in body["warnings"][0]
     assert "PC1" in app_state.graph.nodes
+
+
+def test_a_job_waiting_behind_another_change_says_so_until_its_deploy_starts(
+    client, app_state, temp_topology_file
+):
+    """Only one change to the lab runs at a time: the second add must not claim to be deploying while it only waits."""
+    fake = _BlockingBackend()
+    app_state.topology_backend = fake
+    first = client.post("/nodes", json={**NODE, "background": True}).json()
+    assert fake.entered.wait(5)
+    second = client.post(
+        "/nodes", json={**NODE, "name": "PC2", "background": True}
+    ).json()
+    time.sleep(0.3)
+
+    assert client.get(f"/node-jobs/{first['job_id']}").json()["phase"] == "deploying"
+    assert client.get(f"/node-jobs/{second['job_id']}").json()["phase"] == "queued"
+
+    fake.release.set()
+    assert _wait_for_end(client, first["job_id"])["status"] == "done"
+    ended = _wait_for_end(client, second["job_id"])
+    assert ended["status"] == "done" and "phase" not in ended
+    assert {"PC1", "PC2"} <= set(app_state.graph.nodes)

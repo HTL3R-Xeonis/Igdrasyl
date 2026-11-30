@@ -950,7 +950,7 @@ gateway's 300 second read timeout on the testbox on 2026-11-30, and the page sho
 page therefore sends `POST /nodes` with `"background": true` (and the position `x`, `y`): the server checks and reserves the
 name (a bad or taken name is still an immediate 400), starts the deploy on its own thread (`app/edit_jobs.py`) and answers `202
 {"job_id"}` at once. The page polls `GET /node-jobs/{id}` (status `running`/`done`/`error`, the elapsed time shown in the status
-bar, the reason on an error, the Builder's `warnings` when done); the job saves the node's position itself when it is done.
+bar, the reason on an error, the Builder's `warnings` when done; while running `phase` is `queued` when the add waits behind another change to the lab and `deploying` once it holds the lock); the job saves the node's position itself when it is done.
 Leaving the canvas stops nothing: a page that opens later asks `GET /node-jobs/current` and follows the job that is still
 running or shows the one that finished unseen (a failure is not lost), then `POST /node-jobs/{id}/acknowledge`. Jobs live in
 memory: after a restart of the backend a job is gone and the page says to reload and look. Without `"background"` the request

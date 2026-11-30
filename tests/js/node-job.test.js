@@ -33,7 +33,7 @@ function load(script) {
   const core = slice("core.js", "async function responseReason(", "async function responseReason(");
   const code = slice("palette-and-screenshot.js", "const watchedNodeJobs", "async function resumeRunningNodeJob(");
   vm.runInNewContext(
-    core + "\n" + code + "\nthis.api = { waitForNodeJob, resumeRunningNodeJob, watchedNodeJobs, formatElapsedSeconds };",
+    core + "\n" + code + "\nthis.api = { waitForNodeJob, resumeRunningNodeJob, watchedNodeJobs, formatElapsedSeconds, nodeJobBusyText };",
     sandbox,
   );
   return { api: sandbox.api, log, sandbox };
@@ -153,4 +153,26 @@ test("a job this page already follows is not followed twice", async () => {
   });
   await world.api.resumeRunningNodeJob();
   assert.deepEqual(world.log.busy, []);
+});
+
+test("a job that waits behind another change is not called deploying", () => {
+  const { api } = load({ fetch: async () => json(200, {}) });
+  assert.match(api.nodeJobBusyText("PC9", { phase: "queued", elapsed_seconds: 65 }), /waiting for another change to the lab to finish, 1:05/);
+  const deploying = api.nodeJobBusyText("PC9", { phase: "deploying", elapsed_seconds: 65 });
+  assert.match(deploying, /deploying live, 1:05/);
+  assert.doesNotMatch(deploying, /waiting/);
+});
+
+test("the status bar of a followed job follows its phase", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/j9": [
+      json(200, { status: "running", phase: "queued", elapsed_seconds: 3 }),
+      json(200, { status: "running", phase: "deploying", elapsed_seconds: 700 }),
+      json(200, { status: "done" }),
+    ],
+  });
+  await world.api.waitForNodeJob("j9", "PC9");
+  assert.match(world.log.busy[0], /waiting for another change/);
+  assert.match(world.log.busy[1], /deploying live, 11:40/);
 });

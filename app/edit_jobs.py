@@ -35,6 +35,9 @@ class EditJob:
     kind: str  # "add_node"
     label: str  # what the page calls it: the node's name
     status: str = "running"  # "running" | "done" | "error"
+    # While running: "queued" = waiting behind another change to the lab (only one runs at a time), "deploying" = this one
+    # holds the lock and the Builder is at work.
+    phase: str = "queued"
     error: str | None = None
     # The HTTP status the synchronous request would have answered: 400 refused, 502 the deploy failed, 500 unexpected.
     error_status: int | None = None
@@ -61,6 +64,8 @@ class EditJob:
             "status": self.status,
             "elapsed_seconds": self.elapsed_seconds,
         }
+        if self.status == "running":
+            result["phase"] = self.phase
         if self.status == "error":
             result["error"] = self.error
             result["error_status"] = self.error_status
@@ -115,7 +120,12 @@ def run_add_node(
     logger.info(f"Edit job {job.id}: adding node {name!r} in the background")
     try:
         job.warnings = topology_write.add_node(
-            app, name, role, image, name_reserved=True
+            app,
+            name,
+            role,
+            image,
+            name_reserved=True,
+            on_locked=lambda: setattr(job, "phase", "deploying"),
         )
         if position is not None:
             try:

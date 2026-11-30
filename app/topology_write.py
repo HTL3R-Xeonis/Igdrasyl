@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
@@ -346,11 +346,18 @@ def builder_warnings(backend: Any) -> list[str]:
 
 
 def add_node(
-    app: FastAPI, name: str, role: str, image: str, *, name_reserved: bool = False
+    app: FastAPI,
+    name: str,
+    role: str,
+    image: str,
+    *,
+    name_reserved: bool = False,
+    on_locked: Callable[[], None] | None = None,
 ) -> list[str]:
     """
     Adds the node and deploys it live (slow). `name_reserved`: the caller already holds the name through reserve_name()
-    (a background job that reserved it when the request arrived) and releases it itself.
+    (a background job that reserved it when the request arrived) and releases it itself. `on_locked` is called once the live
+    lock is held, i.e. when the deploy really starts (before that the add waits behind another change to the lab).
     """
     existing = app.state.graph.nodes if app.state.graph is not None else ()
     node_names.validate(name, existing)
@@ -358,6 +365,8 @@ def add_node(
         nullcontext() if name_reserved else _reserved_name(app, name),
         exclusive("Add node"),
     ):
+        if on_locked is not None:
+            on_locked()
         if not Settings.TOPOLOGY_FILE:
             raise RuntimeError("Select a project before editing a live topology")
         logger.info(f"Adding node {name!r} (role {role}, image {image!r}) live")

@@ -114,6 +114,14 @@ function formatElapsedSeconds(seconds) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+// What the status bar says about a running job: it may still be waiting behind another change to the lab (only one change
+// runs at a time), which is not the same as deploying.
+function nodeJobBusyText(name, job) {
+  const time = formatElapsedSeconds(job.elapsed_seconds);
+  if (job.phase === "queued") return `Adding "${name}" (waiting for another change to the lab to finish, ${time})…`;
+  return `Adding "${name}" (deploying live, ${time}, may take a while)…`;
+}
+
 // Tells the server a page has shown the end of the job, so a page that opens later is not offered it again. Nothing
 // depends on the answer (a read-only user may not POST, the server may be gone): the worst case is that the next page
 // that opens is offered the result once more.
@@ -150,7 +158,7 @@ async function waitForNodeJob(jobId, name) {
       failedPolls = 0;
       const job = await resp.json();
       if (job.status === "running") {
-        setMenubarBusy(`Adding "${name}" (deploying live, ${formatElapsedSeconds(job.elapsed_seconds)}, may take a while)…`);
+        setMenubarBusy(nodeJobBusyText(name, job));
         continue;
       }
       acknowledgeNodeJob(jobId);
@@ -179,7 +187,7 @@ async function resumeRunningNodeJob() {
   try {
     let job = current;
     if (current.status === "running") {
-      setMenubarBusy(`Adding "${name}" (deploying live, ${formatElapsedSeconds(current.elapsed_seconds)}, may take a while)…`);
+      setMenubarBusy(nodeJobBusyText(name, current));
       job = await waitForNodeJob(current.job_id, name);
     } else {
       acknowledgeNodeJob(current.job_id);
