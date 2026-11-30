@@ -35,8 +35,10 @@ from app.routes.common import (
     LIVE_READ_ERRORS,
     LIVE_WRITE_ERRORS,
     require_active_host,
+    require_live_topology,
 )
 from app.routes.models import (
+    AddInterfaceRequest,
     AddLinkRequest,
     AddNodeRequest,
     DrawingsRequest,
@@ -309,6 +311,60 @@ def remove_node(name: str) -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.post("/nodes/{name}/interfaces")
+def add_interface(
+    name: str, request: AddInterfaceRequest, response: Response
+) -> dict[str, Any]:
+    """
+    Gives an ESXi VM one more network adapter, named `request.name`, that no link uses (the Builder hot-adds it, also to a
+    running VM - the guest has to detect it itself, no IP is assigned - and records it as `extra_interfaces` in the topology
+    file). Only ESXi VMs: 400 for a GNS3 device, an invalid or taken interface name, or when the ten adapters VMware allows are
+    used up; 404 for an unknown node.
+
+    With "background": true the deploy runs as a job (kind "add_interface", see app/edit_jobs.py): 202 {"job_id", "status"} at
+    once, then GET /node-jobs/{job_id}. Without it the request waits and answers {"status": "ok", "warnings"?}.
+    """
+    require_live_topology()
+    try:
+        if request.background:
+            job = edit_jobs.start_add_interface(app, name, request.name)
+            response.status_code = 202
+            return {"job_id": job.id, "status": job.status}
+        warnings = topology_write.add_interface(app, name, request.name)
+    except topology_write.NodeNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except LIVE_WRITE_ERRORS as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return _ok_with_warnings(warnings)
+
+
+@app.delete("/nodes/{name}/interfaces/{interface:path}")
+def remove_interface(
+    name: str, interface: str, response: Response, background: bool = False
+) -> dict[str, Any]:
+    """
+    Removes a network adapter of an ESXi VM that no link uses (the Builder deletes the adapter and the entry of the topology
+    file). 400 when the interface is unknown, still used by a link (delete the link first), the VM's only one, or the node is no ESXi VM (the name may contain a '/'); 404
+    for an unknown node. `?background=true` runs it as a job (kind "remove_interface"), exactly as POST .../interfaces.
+    """
+    require_live_topology()
+    try:
+        if background:
+            job = edit_jobs.start_remove_interface(app, name, interface)
+            response.status_code = 202
+            return {"job_id": job.id, "status": job.status}
+        warnings = topology_write.remove_interface(app, name, interface)
+    except topology_write.NodeNotFound as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except LIVE_WRITE_ERRORS as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return _ok_with_warnings(warnings)
+
+
 @app.get("/node-jobs/current")
 def current_node_job() -> dict[str, Any]:
     """
@@ -343,7 +399,7 @@ def acknowledge_node_job(job_id: str) -> dict[str, bool]:
 
 @app.get("/node-jobs/{job_id}")
 def node_job_status(job_id: str) -> dict[str, Any]:
-    """Poll target of POST /nodes with "background": status running/done/error, the elapsed time, and the reason or warnings."""
+    """Poll target of a live change started with "background" (POST /nodes, POST/DELETE .../interfaces): status running/done/error, the kind, the elapsed time, and the reason or warnings."""
     job = edit_jobs.get_job(app, job_id)
     if job is None:
         raise HTTPException(404, f"no node job {job_id!r}")

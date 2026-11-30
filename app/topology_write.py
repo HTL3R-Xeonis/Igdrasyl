@@ -27,6 +27,7 @@ from fastapi import FastAPI
 from loguru import logger
 from src.backend import TopologyBackend
 from src.connections.api_handler import APIHandler
+from src.graph.environment import Environment
 from src.settings import Settings
 
 from app import node_names
@@ -375,6 +376,189 @@ def add_node(
             backend.add_node(Settings.TOPOLOGY_FILE, name, role, image)
         app.state.graph = load_graph()
         logger.info(f"Node {name!r} added")
+        return builder_warnings(backend)
+
+
+# VMware allows ten network adapters per VM (the frontend's ESXI_MAX_ADAPTERS says the same).
+ESXI_MAX_ADAPTERS = 10
+
+
+class NodeNotFound(ValueError):
+    """The node of an interface change is not in the topology (a ValueError for the jobs, a 404 for the routes)."""
+
+
+# Interface changes being deployed right now: (node, interface key) -> "add" | "remove". Reserved when the request arrives -
+# before it may wait for the live lock - so a second click on the same interface is turned down at once, and the adapters
+# of a VM still being added are counted against the limit of ten.
+_PENDING_INTERFACES: dict[tuple[str, str], str] = {}
+
+
+def _esxi_node(app: FastAPI, node_name: str) -> Any:
+    """The topology node `node_name`, which must be an ESXi VM (only those have network adapters of their own)."""
+    graph = getattr(app.state, "graph", None)
+    if graph is None:
+        raise ValueError(app.state.startup_warning or "topology unavailable")
+    node = graph.nodes.get(node_name)
+    if node is None:
+        raise NodeNotFound(f"no node named {node_name!r}")
+    if node.env != Environment.ON_ESXI:
+        raise ValueError(
+            f"{node_name!r} is not an ESXi VM: only an ESXi VM gets network adapters added or removed here "
+            f"(the ports of a GNS3 device come from its template)"
+        )
+    return node
+
+
+def _require_addable(node: Any, node_name: str, interface: str, pending: int) -> None:
+    node_names.validate_interface(interface, node.interfaces)
+    count = len(node.interfaces) + pending
+    if count >= ESXI_MAX_ADAPTERS:
+        raise ValueError(
+            f"{node_name!r} already has {count} network adapters - VMware allows at most {ESXI_MAX_ADAPTERS} per VM"
+        )
+
+
+def _require_removable(node: Any, node_name: str, interface: str) -> None:
+    found = node.interfaces.get(interface)
+    if len(node.interfaces) <= 1 and found is not None and found.neighbour is None:
+        raise ValueError(
+            f"{interface!r} is the only network adapter of {node_name!r} - a VM keeps at least one"
+        )
+    if found is None:
+        raise ValueError(f"{node_name!r} has no interface {interface!r}")
+    if found.neighbour is not None:
+        raise ValueError(
+            f"{node_name}:{interface} is used by the link to {found.neighbour.name!r} - delete the link first"
+        )
+
+
+def _reserve_interface(
+    app: FastAPI, node_name: str, interface: str, kind: str
+) -> tuple[str, str]:
+    node = _esxi_node(app, node_name)
+    with _PENDING_LOCK:
+        pending = sum(
+            1
+            for (n, _), k in _PENDING_INTERFACES.items()
+            if n == node_name and k == "add"
+        )
+        if kind == "add":
+            _require_addable(node, node_name, interface, pending)
+        else:
+            _require_removable(node, node_name, interface)
+        key = (node_name, node_names.interface_key(interface))
+        if key in _PENDING_INTERFACES:
+            raise ValueError(
+                f"{node_name}:{interface} is just being {'added' if _PENDING_INTERFACES[key] == 'add' else 'removed'}"
+                f" - wait until that is done"
+            )
+        _PENDING_INTERFACES[key] = kind
+    return key
+
+
+def reserve_interface_add(
+    app: FastAPI, node_name: str, interface: str
+) -> tuple[str, str]:
+    """
+    Checks a new interface of an ESXi VM and claims it, the moment the request arrives (see _PENDING_INTERFACES). Hand the
+    returned key to release_interface().
+    :raises NodeNotFound: no such node (a ValueError)
+    :raises ValueError: not an ESXi VM, an invalid or taken name, the ten adapters are used up, or it is being changed
+    """
+    return _reserve_interface(app, node_name, interface, "add")
+
+
+def reserve_interface_removal(
+    app: FastAPI, node_name: str, interface: str
+) -> tuple[str, str]:
+    """
+    Checks the removal of an interface of an ESXi VM and claims it. Hand the key to release_interface().
+    :raises NodeNotFound: no such node (a ValueError)
+    :raises ValueError: not an ESXi VM, no such interface, still used by a link, or it is being changed
+    """
+    return _reserve_interface(app, node_name, interface, "remove")
+
+
+def release_interface(key: tuple[str, str]) -> None:
+    with _PENDING_LOCK:
+        _PENDING_INTERFACES.pop(key, None)
+
+
+@contextmanager
+def _reserved_interface(
+    app: FastAPI, node_name: str, interface: str, kind: str
+) -> Iterator[None]:
+    key = _reserve_interface(app, node_name, interface, kind)
+    try:
+        yield
+    finally:
+        release_interface(key)
+
+
+def add_interface(
+    app: FastAPI,
+    node_name: str,
+    interface: str,
+    *,
+    reserved: bool = False,
+    on_locked: Callable[[], None] | None = None,
+) -> list[str]:
+    """
+    Gives an ESXi VM one more network adapter, named `interface`, that no link uses (the Builder hot-adds it, also to a
+    running VM, and records it as `extra_interfaces` in the topology file). `reserved`/`on_locked` as for add_node.
+    :raises ValueError: refused (see reserve_interface_add), also by the Builder
+    """
+    with (
+        nullcontext()
+        if reserved
+        else _reserved_interface(app, node_name, interface, "add"),
+        exclusive("Add interface"),
+    ):
+        if on_locked is not None:
+            on_locked()
+        if not Settings.TOPOLOGY_FILE:
+            raise RuntimeError("Select a project before editing a live topology")
+        # Another change may have run while this one waited for the lock: look at the topology as it is now.
+        _require_addable(_esxi_node(app, node_name), node_name, interface, 0)
+        logger.info(f"Adding interface {interface!r} to node {node_name!r} live")
+        backend = get_or_create_backend(app)
+        with _restore_on_failure(app, f"adding interface {node_name}:{interface}"):
+            backend.add_interface(Settings.TOPOLOGY_FILE, node_name, interface)
+        app.state.graph = load_graph()
+        logger.info(f"Interface {node_name}:{interface} added")
+        return builder_warnings(backend)
+
+
+def remove_interface(
+    app: FastAPI,
+    node_name: str,
+    interface: str,
+    *,
+    reserved: bool = False,
+    on_locked: Callable[[], None] | None = None,
+) -> list[str]:
+    """
+    Removes an interface that no link uses from an ESXi VM (the Builder removes the adapter and the entry of the topology
+    file). `reserved`/`on_locked` as for add_node.
+    :raises ValueError: refused (see reserve_interface_removal), also by the Builder
+    """
+    with (
+        nullcontext()
+        if reserved
+        else _reserved_interface(app, node_name, interface, "remove"),
+        exclusive("Remove interface"),
+    ):
+        if on_locked is not None:
+            on_locked()
+        if not Settings.TOPOLOGY_FILE:
+            raise RuntimeError("Select a project before editing a live topology")
+        _require_removable(_esxi_node(app, node_name), node_name, interface)
+        logger.warning(f"Removing interface {interface!r} of node {node_name!r} live")
+        backend = get_or_create_backend(app)
+        with _restore_on_failure(app, f"removing interface {node_name}:{interface}"):
+            backend.remove_interface(Settings.TOPOLOGY_FILE, node_name, interface)
+        app.state.graph = load_graph()
+        logger.info(f"Interface {node_name}:{interface} removed")
         return builder_warnings(backend)
 
 

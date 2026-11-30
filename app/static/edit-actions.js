@@ -770,3 +770,154 @@ async function deleteLink(node1, if1, node2, if2) {
     await showAlert(`Failed to delete link: ${err}`);
   }
 }
+
+// ---- Network interfaces without a link (ESXi VMs only) ----
+// "Add interface…" gives an ESXi VM one more network adapter that no link uses (the Builder hot-adds it, also to a running VM),
+// "Remove interface…" takes such an adapter away again. Both run as server jobs like "Add node" (app/edit_jobs.py, kinds
+// "add_interface" / "remove_interface") and are followed with waitForNodeJob. GNS3 devices have no such menu entries: their
+// ports come from the template.
+
+// The same rule as the Builder's check_interface_name and app/node_names.py validate_interface (the server decides; this only
+// spares a round trip): free text - not empty, no leading or trailing whitespace, printable characters only (no control
+// characters, no separators other than the plain space), at most 32 characters - and not the name of an existing interface.
+// "gi0/1" and "gi0-1" (and names differing only in case) are the same: the Builder writes "/" as "-" in the port group.
+const INTERFACE_NAME_MAX_LENGTH = 32;
+function interfaceNameProblem(name, existing) {
+  if (!name) return "The interface name must not be empty.";
+  if (name !== name.trim()) return "The interface name must not start or end with whitespace.";
+  if (!/^(?:[^\p{C}\p{Z}]| )+$/u.test(name)) return "The interface name may only contain printable characters.";
+  if ([...name].length > INTERFACE_NAME_MAX_LENGTH) return `The interface name must not be longer than ${INTERFACE_NAME_MAX_LENGTH} characters.`;
+  const key = (value) => value.replaceAll("/", "-").toLowerCase();
+  if (existing.some((other) => key(other) === key(name))) {
+    return `An interface named "${name}" already exists (names that differ only in case, or in "/" versus "-", are the same).`;
+  }
+  return null;
+}
+
+function isRunningStatus(status) {
+  // a VM bridged into GNS3 reports GNS3's "started", otherwise ESXi's "poweredOn" (see showNodeActions)
+  return status === "started" || status === "poweredOn";
+}
+
+// The menu entries exist for ESXi VMs of the live lab only (not for GNS3 devices, not in the design canvas).
+function interfaceActionsApply(node) {
+  return !designMode && !!node && node.environment === "ON_ESXI";
+}
+
+// The interfaces a link does not use, in name order.
+function unlinkedInterfaces(node) {
+  return Object.entries(node?.interfaces || {}).filter(([, neighbour]) => !neighbour).map(([name]) => name).sort();
+}
+
+// The ones that may be removed: those without a link - but a VM keeps at least one adapter, so a VM's only interface is never
+// offered (this includes the eth0 the Builder gives a VM without any link on its own).
+function removableInterfaces(node) {
+  return Object.keys(node?.interfaces || {}).length > 1 ? unlinkedInterfaces(node) : [];
+}
+
+// What to tell after an interface was added to a VM that is running, or null: its guest has to detect the new card.
+function interfaceRescanHint(nodeName, interfaceName, status) {
+  if (!isRunningStatus(status)) return null;
+  return `The network adapter "${interfaceName}" was added to "${nodeName}" while the VM is running, so its operating system has ` +
+    `to detect the new card. Windows and most Linux systems do that on their own; otherwise run this as root in the guest:\n\n` +
+    `echo 1 > /sys/bus/pci/rescan\n\nThe card gets no IP address - configuring it in the guest is a separate step.`;
+}
+
+async function showInterfaceRescanHint(nodeName, interfaceName) {
+  const hint = interfaceRescanHint(nodeName, interfaceName, nodesData[nodeName]?.live?.status);
+  if (hint) await showAlert(hint, { title: "Add interface" });
+}
+
+// Shows or hides the two entries in the node's popup (called by showNodeActions).
+function refreshInterfaceButtons(name) {
+  const node = nodesData[name];
+  const applies = interfaceActionsApply(node);
+  const addBtn = document.getElementById("selected-add-if-btn");
+  const removeBtn = document.getElementById("selected-remove-if-btn");
+  addBtn.hidden = !applies;
+  removeBtn.hidden = !applies || removableInterfaces(node).length === 0;
+  addBtn.onclick = () => addInterfaceToNode(name);
+  removeBtn.onclick = (evt) => removeInterfaceFromNode(name, { x: evt.clientX, y: evt.clientY });
+}
+
+async function addInterfaceToNode(name) {
+  const node = nodesData[name];
+  if (!interfaceActionsApply(node)) return;
+  const existing = Object.keys(node.interfaces || {});
+  // the dialog proposes the next free eth<N>; the name stays free text
+  const proposed = nextEsxiAdapterName(existing);
+  if (!proposed) {
+    await showAlert(`"${name}" already has ${existing.length} network adapters - VMware allows at most ${ESXI_MAX_ADAPTERS} per VM.`, { title: "Add interface" });
+    return;
+  }
+  const typed = await showTextPrompt(`Name of the new interface on ${name}:`, { title: "Add interface", defaultValue: proposed });
+  if (!typed) return;
+  const interfaceName = typed.trim();
+  const problem = interfaceNameProblem(interfaceName, existing);
+  if (problem) {
+    await showAlert(problem, { title: "Add interface" });
+    return;
+  }
+  if (!await confirmDisruption(
+    `Add the interface "${interfaceName}" to "${name}"?\n\nThe VM gets a new network adapter that no link uses yet. ` +
+    `This briefly disrupts every already-running ESXi-bridged Cloud connection, even for just this one adapter, ` +
+    `and may take a while.`,
+    { title: "Add interface", confirmLabel: "Add" }
+  )) return;
+  await changeInterface("add_interface", name, interfaceName);
+}
+
+async function removeInterfaceFromNode(name, anchor) {
+  const node = nodesData[name];
+  if (!interfaceActionsApply(node)) return;
+  const free = removableInterfaces(node);
+  if (free.length === 0) {
+    await showAlert(`"${name}" has no interface that can be removed: it has to have no link, and a VM keeps at least one adapter.`, { title: "Remove interface" });
+    return;
+  }
+  const chosen = await showInlineDropdown(
+    free.map((interfaceName) => ({ value: interfaceName, label: interfaceName })),
+    { title: `Remove an interface of ${name}`, anchor, defaultValue: free[free.length - 1] }
+  );
+  if (!chosen) return;
+  // always asked, whatever the disruption setting says: the adapter and whatever the guest configured on it are gone
+  if (!await showConfirm(
+    `Remove the interface "${chosen}" from "${name}"?\n\nThe network adapter is taken out of the VM, also while it runs. ` +
+    `This briefly disrupts every already-running ESXi-bridged Cloud connection and may take a while.`,
+    { title: "Remove interface", confirmLabel: "Remove", danger: true }
+  )) return;
+  await changeInterface("remove_interface", name, chosen);
+}
+
+// Starts the server job, follows it in the status bar and shows its end.
+async function changeInterface(kind, nodeName, interfaceName) {
+  const adding = kind === "add_interface";
+  const label = `${nodeName}:${interfaceName}`;
+  const text = nodeJobText(kind);
+  setMenubarBusy(`${text.progress(label)} (deploying live, may take a while)…`);
+  try {
+    const base = `/nodes/${encodeURIComponent(nodeName)}/interfaces`;
+    const resp = adding
+      ? await fetch(base, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: interfaceName, background: true }),
+      })
+      : await fetch(`${base}/${encodeURIComponent(interfaceName)}?background=true`, { method: "DELETE" });
+    if (!resp.ok) {
+      clearMenubarStatus();
+      await showAlert(`${text.failed(label)}: ${await responseReason(resp)}`);
+      return;
+    }
+    let done = await resp.json().catch(() => ({}));
+    if (resp.status === 202 && done.job_id) done = await waitForNodeJob(done.job_id, label, kind);
+    await loadCanvas();
+    setMenubarMessage(text.done(label));
+    await showBuilderWarnings(text.lead(label), done.warnings);
+    if (adding) await showInterfaceRescanHint(nodeName, interfaceName);
+    if (selectedName === nodeName) showNodeActions(nodeName);
+  } catch (err) {
+    clearMenubarStatus();
+    await showAlert(`${text.failed(label)}: ${err.message || err}`);
+  }
+}

@@ -74,6 +74,12 @@ class AddNodeRequest(BaseModel):
     y: float | None = None
 
 
+class AddInterfaceRequest(BaseModel):
+    name: str
+    # true = run the change as a job and answer 202 with its id at once (app/edit_jobs.py), like POST /nodes
+    background: bool = False
+
+
 class AddLinkRequest(BaseModel):
     node1: str
     if1: str

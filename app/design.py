@@ -79,6 +79,11 @@ def from_graph(graph: Any) -> DesignState:
         state.nodes[name] = DesignNode(
             name=name, role=node.role, image=node.image, environment=node.env.name
         )
+    # Interfaces no link uses (an ESXi VM's extra adapters, see topology_write.add_interface): kept, with no neighbour
+    for name, node in graph.nodes.items():
+        for if_name, interface in node.interfaces.items():
+            if interface.neighbour is None:
+                state.nodes[name].interfaces[if_name] = None
     for node1, if1, node2, if2 in graph.edges:
         state.nodes[node1].interfaces[if1] = node2
         state.nodes[node2].interfaces[if2] = node1
@@ -120,9 +125,10 @@ def add_link(state: DesignState, node1: str, if1: str, node2: str, if2: str) -> 
         raise ValueError(f"no node named '{node2}'")
     if node1 == node2:
         raise ValueError("a node can't link to itself")
-    if if1 in state.nodes[node1].interfaces:
+    # an interface with no neighbour (an extra adapter of an ESXi VM) is free
+    if state.nodes[node1].interfaces.get(if1) is not None:
         raise ValueError(f"{node1}:{if1} is already in use")
-    if if2 in state.nodes[node2].interfaces:
+    if state.nodes[node2].interfaces.get(if2) is not None:
         raise ValueError(f"{node2}:{if2} is already in use")
     state.nodes[node1].interfaces[if1] = node2
     state.nodes[node2].interfaces[if2] = node1
@@ -259,13 +265,26 @@ def to_topology_yaml_dict(state: DesignState) -> dict[str, Any]:
     groups: dict[tuple[str, str], list[str]] = {}
     for node in state.nodes.values():
         groups.setdefault((node.role, node.image), []).append(node.name)
-    return {
+    document: dict[str, Any] = {
         "nodes": [
             {"names": names, "role": role, "image": image}
             for (role, image), names in groups.items()
         ],
         "edges": [[n1, if1, n2, if2] for n1, if1, n2, if2 in state.links],
     }
+    # The optional key for interfaces of an ESXi VM that no link uses (topology_write.add_interface): without it a design
+    # that came from such a project would lose them on export and on save.
+    extra = {
+        node.name: [
+            name for name, neighbour in node.interfaces.items() if neighbour is None
+        ]
+        for node in state.nodes.values()
+        if node.environment == "ON_ESXI"
+    }
+    extra = {name: interfaces for name, interfaces in extra.items() if interfaces}
+    if extra:
+        document["extra_interfaces"] = extra
+    return document
 
 
 def from_topology_yaml(text: str) -> DesignState:
@@ -300,8 +319,30 @@ def from_topology_yaml(text: str) -> DesignState:
         if not isinstance(edge, list) or len(edge) != 4:
             raise ValueError("each edge must contain node, interface, node, interface")
         add_link(state, *edge)
+    _read_extra_interfaces(state, data.get("extra_interfaces"))
     auto_layout(state)
     return state
+
+
+def _read_extra_interfaces(state: DesignState, extra: Any) -> None:
+    """The optional `extra_interfaces: {node: [interface, ...]}` key: interfaces no link uses, kept with no neighbour."""
+    if extra is None:
+        return
+    if not isinstance(extra, dict):
+        raise TypeError(
+            "extra_interfaces must map node names to lists of interface names"
+        )
+    for name, interfaces in extra.items():
+        if name not in state.nodes:
+            raise ValueError(f"extra_interfaces names an unknown node '{name}'")
+        if not isinstance(interfaces, list) or not all(
+            isinstance(interface, str) for interface in interfaces
+        ):
+            raise ValueError(f"extra_interfaces of '{name}' must be a list of names")
+        for interface in interfaces:
+            if interface in state.nodes[name].interfaces:
+                raise ValueError(f"{name}:{interface} is already in use")
+            state.nodes[name].interfaces[interface] = None
 
 
 def to_dict(state: DesignState) -> dict[str, Any]:

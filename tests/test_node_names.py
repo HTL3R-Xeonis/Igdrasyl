@@ -50,3 +50,40 @@ def test_the_design_canvas_and_the_live_endpoint_answer_400_for_a_bad_name(clien
     assert (
         client.post("/design/nodes", json={**body, "name": "web1"}).status_code == 400
     )
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["eth0", "eth12", "ens192", "mgmt-1", "Gig_0", "gi0/1", "Ethernet 0", "a" * 32],
+)
+def test_ordinary_interface_names_are_accepted(name):
+    node_names.validate_interface(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        " eth0",
+        "eth0 ",
+        "eth0\n",
+        "eth\x000",
+        "eth\t0",
+        "eth\u00a00",
+        "a" * 33,
+    ],
+)
+def test_interface_names_the_builder_would_refuse_are_refused(name):
+    with pytest.raises(ValueError):
+        node_names.validate_interface(name)
+
+
+def test_an_interface_name_counts_as_taken_ignoring_case_and_slash():
+    with pytest.raises(ValueError, match="already exists"):
+        node_names.validate_interface("ETH0", ["eth0", "eth1"])
+    # gi0/1 and gi0-1 are written to the same port group "<node>_gi0-1"
+    with pytest.raises(ValueError, match="already exists"):
+        node_names.validate_interface("gi0-1", ["gi0/1"])
+    with pytest.raises(ValueError, match="already exists"):
+        node_names.validate_interface("gi0/1", ["gi0-1"])
+    node_names.validate_interface("eth2", ["eth0", "eth1"])

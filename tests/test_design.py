@@ -432,3 +432,68 @@ def test_layout_fills_in_positions_for_nodes_nobody_placed(client):
     assert set(layout) == {"A1", "A2", "A3"}
     assert layout["A1"] == {"x": 5, "y": 6}  # a saved position is never replaced
     assert len({(p["x"], p["y"]) for p in layout.values()}) == 3  # not one pile
+
+
+def _esxi_design_text(extra) -> str:
+    document = {
+        "nodes": [
+            {"names": ["VM1"], "role": "VM", "image": "debian"},
+            {"names": ["R1"], "role": "ROUTER", "image": "Cisco IOSv 15.6(1)T"},
+        ],
+        "edges": [],
+    }
+    if extra is not None:
+        document["extra_interfaces"] = extra
+    return yaml.safe_dump(document)
+
+
+def test_extra_interfaces_of_an_esxi_vm_survive_reading_and_writing_a_design():
+    state = design.from_topology_yaml(_esxi_design_text({"VM1": ["eth0", "eth1"]}))
+    assert state.nodes["VM1"].interfaces == {"eth0": None, "eth1": None}
+
+    data = design.to_topology_yaml_dict(state)
+    assert data["extra_interfaces"] == {"VM1": ["eth0", "eth1"]}
+    assert data["edges"] == []
+
+    # also through the saved snapshot of the design (design_store / project design.json)
+    restored = design.from_dict(json.loads(json.dumps(design.to_dict(state))))
+    assert design.to_topology_yaml_dict(restored)["extra_interfaces"] == {
+        "VM1": ["eth0", "eth1"]
+    }
+
+
+def test_a_design_without_extra_interfaces_writes_no_key():
+    state = design.from_topology_yaml(_esxi_design_text(None))
+    assert "extra_interfaces" not in design.to_topology_yaml_dict(state)
+
+
+def test_an_extra_interface_is_free_for_a_link_and_is_not_extra_any_more_afterwards():
+    state = design.from_topology_yaml(_esxi_design_text({"VM1": ["eth0", "eth1"]}))
+    design.add_link(state, "VM1", "eth1", "R1", "gi0/0")
+    data = design.to_topology_yaml_dict(state)
+    assert data["extra_interfaces"] == {"VM1": ["eth0"]}
+    assert data["edges"] == [["VM1", "eth1", "R1", "gi0/0"]]
+    with pytest.raises(ValueError, match="already in use"):
+        design.add_link(state, "VM1", "eth1", "R1", "gi0/1")
+
+
+def test_only_an_esxi_vm_writes_unlinked_interfaces_as_extra():
+    state = design.from_topology_yaml(_esxi_design_text(None))
+    state.nodes["R1"].interfaces["gi0/5"] = (
+        None  # a GNS3 device has its ports from the template
+    )
+    assert "extra_interfaces" not in design.to_topology_yaml_dict(state)
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ({"NOPE": ["eth1"]}, "unknown node"),
+        ({"VM1": "eth1"}, "list of names"),
+        ({"VM1": [1]}, "list of names"),
+        (["VM1"], "extra_interfaces must map"),
+    ],
+)
+def test_a_malformed_extra_interfaces_key_is_refused(extra, message):
+    with pytest.raises((ValueError, TypeError), match=message):
+        design.from_topology_yaml(_esxi_design_text(extra))

@@ -155,7 +155,12 @@ async function suggestStagingInterfaces(side) {
   const node = stagedNodes.find((n) => n.name === document.getElementById(`staging-link-node${side}`).value);
   if (!node) return;
   const templates = await ensureTemplatesLoaded();
-  const known = Object.fromEntries((node.links || []).map((link) => [link.interface, true]));
+  // true = a link uses it. An interface of an ESXi VM that no link uses (false) is offered as free, but still counts as one of
+  // the VM's adapters, so the "new adapter" proposed next is not its name.
+  const known = {
+    ...Object.fromEntries(Object.keys(node.interfaces || {}).map((n) => [n, false])),
+    ...Object.fromEntries((node.links || []).map((link) => [link.interface, true])),
+  };
   const { names, newAdapter } = computedInterfaceChoices(node.image, known, templates);
   for (const name of [...names.filter((n) => !known[n]), ...(newAdapter ? [newAdapter] : [])]) {
     const option = document.createElement("option");

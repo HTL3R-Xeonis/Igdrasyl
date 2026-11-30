@@ -414,6 +414,7 @@ function showNodeActions(name, anchor) {
     screenBtn.onclick = () => openVmScreen(name);
   }
   refreshSerialButton(name, isVM && !designMode);
+  refreshInterfaceButtons(name);
   const stopped = status === "stopped" || status === "poweredOff";
   const hasLive = !!live;
 

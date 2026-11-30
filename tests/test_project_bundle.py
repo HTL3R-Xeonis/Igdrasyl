@@ -33,6 +33,7 @@ def _make_bundle(
     layout=None,
     labels=None,
     auto_config_push=False,
+    topology_text=None,
 ) -> bytes:
     manifest = {
         "format_version": format_version,
@@ -51,7 +52,9 @@ def _make_bundle(
     }
     members = {
         "manifest.json": json.dumps(manifest),
-        "topology.yaml": _FIXTURE_TOPOLOGY.read_text(),
+        "topology.yaml": topology_text
+        if topology_text is not None
+        else _FIXTURE_TOPOLOGY.read_text(),
         "settings.yml": yaml.safe_dump(settings),
         "configs.json": json.dumps({"devices": {"R1": ["show version"]}}),
     }
@@ -469,3 +472,83 @@ def test_design_export_carries_the_moved_labels_of_the_sketch():
         assert json.loads(zf.read("labels.json")) == {
             "labels": {"R1|": {"dx": 4.0, "dy": 5.0}}
         }
+
+
+def _topology_with_extra_interfaces() -> str:
+    data = yaml.safe_load(_FIXTURE_TOPOLOGY.read_text())
+    data["extra_interfaces"] = {"VM1": ["eth1", "eth2"]}
+    return yaml.safe_dump(data, sort_keys=False)
+
+
+def test_a_live_export_keeps_the_extra_interfaces_key_of_the_topology_file(
+    app_state, temp_topology_file, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TOPOLOGYOPERATOR_LAYOUT_FILE", str(tmp_path / "layout.json"))
+    temp_topology_file.write_text(_topology_with_extra_interfaces())
+
+    exported = project_bundle.build_export(_app())
+
+    with zipfile.ZipFile(io.BytesIO(exported)) as zf:
+        assert zf.read("topology.yaml").decode() == temp_topology_file.read_text()
+        assert yaml.safe_load(zf.read("topology.yaml"))["extra_interfaces"] == {
+            "VM1": ["eth1", "eth2"]
+        }
+
+
+def test_importing_a_bundle_with_extra_interfaces_hands_the_file_on_unchanged(
+    app_state, temp_topology_file
+):
+    fake = _FakeBackend()
+    app_state.topology_backend = fake
+    text = _topology_with_extra_interfaces()
+
+    project_bundle.apply_import(_app(), _make_bundle(topology_text=text))
+
+    assert fake.calls[0] == ("deploy_topology", str(temp_topology_file), text)
+    interfaces = app_state.graph.nodes["VM1"].interfaces
+    assert "eth1" in interfaces and interfaces["eth1"].neighbour is None
+
+
+def test_export_then_import_keeps_the_extra_interfaces(
+    app_state, temp_topology_file, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TOPOLOGYOPERATOR_LAYOUT_FILE", str(tmp_path / "layout.json"))
+    temp_topology_file.write_text(_topology_with_extra_interfaces())
+    exported = project_bundle.build_export(_app())
+
+    temp_topology_file.write_text(
+        _FIXTURE_TOPOLOGY.read_text()
+    )  # another project was active
+    app_state.topology_backend = _FakeBackend()
+    project_bundle.apply_import(_app(), exported)
+
+    assert yaml.safe_load(temp_topology_file.read_text())["extra_interfaces"] == {
+        "VM1": ["eth1", "eth2"]
+    }
+    assert {"eth1", "eth2"} <= set(app_state.graph.nodes["VM1"].interfaces)
+
+
+def test_a_design_export_carries_the_extra_interfaces_of_an_esxi_vm():
+    from app import design
+
+    state = design.from_dict(
+        {
+            "nodes": [
+                {
+                    "name": "VM1",
+                    "role": "VM",
+                    "image": "debian",
+                    "environment": "ON_ESXI",
+                    "interfaces": {"eth0": None, "eth1": None},
+                }
+            ],
+            "links": [],
+        }
+    )
+
+    data = project_bundle.build_design_export(state, "Lab")
+
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        topology = yaml.safe_load(zf.read("topology.yaml"))
+    assert topology["extra_interfaces"] == {"VM1": ["eth0", "eth1"]}
+    assert topology["edges"] == []

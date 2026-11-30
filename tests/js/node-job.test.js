@@ -17,7 +17,7 @@ function slice(file, from, toSignature) {
 }
 
 function load(script) {
-  const log = { busy: [], messages: [], alerts: [], cleared: 0, loaded: 0, warnings: [], acks: [] };
+  const log = { busy: [], messages: [], alerts: [], cleared: 0, loaded: 0, warnings: [], acks: [], hints: [] };
   const sandbox = {
     setMenubarBusy: (text) => log.busy.push(text),
     setMenubarMessage: (text) => log.messages.push(text),
@@ -26,6 +26,7 @@ function load(script) {
     loadCanvas: async () => { log.loaded += 1; },
     showBuilderWarnings: async (lead, warnings) => { log.warnings.push([lead, warnings]); },
     pendingNodeNames: new Set(),
+    showInterfaceRescanHint: async (node, name) => { log.hints.push([node, name]); },
     setTimeout: (fn) => { fn(); return 0; }, // no real waiting between polls
     Promise, Error, Math, String, Set,
     ...script,
@@ -33,7 +34,7 @@ function load(script) {
   const core = slice("core.js", "async function responseReason(", "async function responseReason(");
   const code = slice("palette-and-screenshot.js", "const watchedNodeJobs", "async function resumeRunningNodeJob(");
   vm.runInNewContext(
-    core + "\n" + code + "\nthis.api = { waitForNodeJob, resumeRunningNodeJob, watchedNodeJobs, formatElapsedSeconds, nodeJobBusyText };",
+    core + "\n" + code + "\nthis.api = { waitForNodeJob, resumeRunningNodeJob, watchedNodeJobs, formatElapsedSeconds, nodeJobBusyText, nodeJobText };",
     sandbox,
   );
   return { api: sandbox.api, log, sandbox };
@@ -221,4 +222,85 @@ test("with only failures the status is cleared and the canvas is not reloaded fo
   await world.api.resumeRunningNodeJob();
   assert.equal(world.log.loaded, 0);
   assert.ok(world.log.cleared >= 1);
+});
+
+// ---- the same jobs for an interface of an ESXi VM (kinds add_interface / remove_interface) ----
+
+test("the status bar names an interface job by what it does", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/i1": [
+      json(200, { status: "running", kind: "add_interface", phase: "queued", elapsed_seconds: 3 }),
+      json(200, { status: "running", kind: "add_interface", phase: "deploying", elapsed_seconds: 70 }),
+      json(200, { status: "done" }),
+    ],
+  });
+  await world.api.waitForNodeJob("i1", "PC6:eth1", "add_interface");
+  assert.match(world.log.busy[0], /^Adding interface "PC6:eth1" \(waiting for another change/);
+  assert.match(world.log.busy[1], /^Adding interface "PC6:eth1" \(deploying live, 1:10/);
+  const removal = load({});
+  assert.match(removal.api.nodeJobBusyText("PC6:eth1", { phase: "deploying", elapsed_seconds: 5 }, "remove_interface"), /^Removing interface "PC6:eth1"/);
+  // without the kind it falls back to what the job itself says, and then to the oldest kind
+  assert.match(removal.api.nodeJobBusyText("PC6:eth1", { phase: "deploying", kind: "remove_interface", elapsed_seconds: 5 }), /^Removing interface/);
+  assert.match(removal.api.nodeJobBusyText("PC9", { phase: "deploying", elapsed_seconds: 5 }), /^Adding "PC9"/);
+});
+
+test("a lost interface job says which change it may still have made", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, { "/node-jobs/i2": [json(404, { detail: "no node job" })] });
+  await assert.rejects(() => world.api.waitForNodeJob("i2", "PC6:eth1", "remove_interface"), /probably restarted.*interface "PC6:eth1" was removed/);
+});
+
+test("a node job and an interface job running together are told apart in the status bar", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/unseen": [json(200, { jobs: [
+      { job_id: "m1", kind: "add_node", label: "PC1", status: "running", phase: "deploying", elapsed_seconds: 100 },
+      { job_id: "m2", kind: "add_interface", label: "PC6:eth1", node: "PC6", interface: "eth1", status: "running", phase: "queued", elapsed_seconds: 60 },
+    ] })],
+    "/node-jobs/m1": [json(200, { status: "running", kind: "add_node", phase: "deploying", elapsed_seconds: 110 }), json(200, { status: "done" })],
+    "/node-jobs/m2": [json(200, { status: "running", kind: "add_interface", phase: "queued", elapsed_seconds: 70 }), json(200, { status: "done", node: "PC6", interface: "eth1" })],
+  });
+  await world.api.resumeRunningNodeJob();
+  assert.ok(
+    world.log.busy.some((text) => /^2 changes to the lab: add node "PC1" deploying .*; add interface "PC6:eth1" waiting/.test(text)),
+    world.log.busy.join(" | "),
+  );
+  assert.equal(world.log.loaded, 1);
+  assert.deepEqual(world.log.messages, ['Added "PC1". Added interface "PC6:eth1".']);
+  assert.deepEqual(world.log.warnings.map((entry) => entry[0]), ['"PC1" was added, but', 'Interface "PC6:eth1" was added, but']);
+  assert.deepEqual(world.log.hints, [["PC6", "eth1"]]); // the guest hint is for the interface add only
+  assert.equal(world.sandbox.pendingNodeNames.size, 0); // an interface label is never a node name
+});
+
+test("only a node job reserves its name on the canvas while it is followed", async () => {
+  const world = load({});
+  let seen = null;
+  world.sandbox.fetch = async (url, options) => {
+    if (url === "/node-jobs/unseen") {
+      return json(200, { jobs: [{ job_id: "n1", kind: "remove_interface", label: "PC6:eth1", node: "PC6", interface: "eth1", status: "running", elapsed_seconds: 1 }] });
+    }
+    if (options && options.method === "POST") return json(200, { ok: true });
+    seen = [...world.sandbox.pendingNodeNames];
+    return json(200, { status: "done" });
+  };
+  await world.api.resumeRunningNodeJob();
+  assert.deepEqual(seen, []);
+  assert.deepEqual(world.log.messages, ['Removed interface "PC6:eth1".']);
+  assert.deepEqual(world.log.hints, []);
+});
+
+test("an interface job that failed while nobody looked is shown with what it was", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/unseen": [json(200, { jobs: [
+      { job_id: "f1", kind: "add_interface", label: "PC6:eth1", status: "error", error: "VM is locked", error_status: 502 },
+      { job_id: "f2", kind: "remove_interface", label: "PC6:eth2", status: "error", error: "still linked", error_status: 400 },
+    ] })],
+  });
+  await world.api.resumeRunningNodeJob();
+  assert.match(world.log.alerts[0], /Failed to add interface "PC6:eth1": VM is locked/);
+  assert.match(world.log.alerts[1], /Failed to remove interface "PC6:eth2": still linked/);
+  assert.equal(world.log.loaded, 0);
+  assert.deepEqual(world.log.hints, []);
 });

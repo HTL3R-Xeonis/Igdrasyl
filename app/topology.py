@@ -36,7 +36,26 @@ def load_graph() -> Graph:
         )
     validator = TopologyFileValidation(Settings.TOPOLOGY_FILE)
     validator.validate_file()
+    extra_interfaces = _extra_interfaces(validator)
+    if extra_interfaces:
+        # only passed when there is something: a file without the key loads exactly as before
+        return Graph(
+            validator.nodes, validator.edges, extra_interfaces=extra_interfaces
+        )
     return Graph(validator.nodes, validator.edges)
+
+
+def _extra_interfaces(validator: TopologyFileValidation) -> dict[str, list[str]]:
+    """
+    The optional top-level key `extra_interfaces: {node: [interface, ...]}` of the topology file: interfaces of an ESXi VM that
+    no link uses (see topology_write.add_interface). The Builder's validator checks and exposes it; a validator without the
+    attribute (an older Builder) leaves the file's own value to be read here, so the interfaces still reach the Graph.
+    """
+    found = getattr(validator, "extra_interfaces", None)
+    if found is None:
+        content = validator.read_file()
+        found = content.get("extra_interfaces") if isinstance(content, dict) else None
+    return dict(found) if isinstance(found, dict) else {}
 
 
 def resolve_project_name() -> str | None:

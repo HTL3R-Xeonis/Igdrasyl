@@ -956,6 +956,42 @@ running (several adds can run at once, one waiting behind the other; the status 
 finished unseen (a failure is not lost), then `POST /node-jobs/{id}/acknowledge`. (`GET /node-jobs/current` gives only the newest.) Jobs live in
 memory: after a restart of the backend a job is gone and the page says to reload and look. Without `"background"` the request
 waits for the deploy and answers as before (scripts); a gateway answers a read timeout with 504, not 502.
+The same job (and the same routes, status bar and resume logic) also carries adding and removing an ESXi VM's network interface, see "Interfaces without a link".
+
+## Interfaces without a link
+
+An ESXi VM can get a network adapter before anything is linked to it, and lose one again. Click the VM: its popup has **Add
+interface…** and **Remove interface…** (only for ESXi VMs in the live lab - a GNS3 device has no such entry at all, its ports come
+from the template; the design canvas has none either). *Add* asks for the name and proposes the next free `eth<N>` (VMware
+allows ten adapters per VM, the dialog and the server both count them); *Remove* lists only the interfaces that no link uses.
+Both run as the same kind of background job as "Add node" (`kind` `add_interface` / `remove_interface`, `label`
+`<node>:<interface>`, plus `node` and `interface` in the job; the status bar, `GET /node-jobs/...`, the unseen/acknowledge
+routes and the "waiting for another change to the lab" phase work for all three kinds).
+
+- `POST /nodes/{name}/interfaces` with `{"name": "eth1", "background": true}` answers `202 {"job_id"}` at once; without
+  `background` it waits and answers `{"status": "ok", "warnings"?}`. `DELETE /nodes/{name}/interfaces/{interface}?background=true`
+  does the same for a removal. Like `POST /nodes`, a read-only account gets 403 (the method-based guard); everyone else may use it.
+- Refused at once, without a deploy (400): not an ESXi VM, an invalid or taken name (two names collide when they map to the same
+  port group `<node>_<interface>`: `gi0/1` and `gi0-1` are one, case is ignored too), the ten adapters used up (adapters still being
+  added count), an interface being added or removed right now; for a removal also an interface that does not exist, that a link still
+  uses ("delete the link first") or that is the VM's only one (a VM keeps at least one adapter - the page never offers it). An
+  unknown node is 404, an unavailable topology 503, a failed deploy 502 (as a job: `error_status`). The same checks run again once
+  the job holds the live lock, because another change may have run while it waited.
+- The **name rule** is the Builder's `check_interface_name`, mirrored in `app/node_names.py` `validate_interface` and in the page
+  (`interfaceNameProblem`): free text - not empty, no leading or trailing whitespace, printable characters only, at most 32
+  characters. A name containing `/` is fine (the removal route takes it as a path). The dialog proposes the next free `eth<N>`
+  counted from the interfaces the graph shows: a VM without any link has an implicit `eth0` that is not in the file, so the
+  proposal is `eth1`, and the Builder then writes `eth0` into `extra_interfaces` together with the new name.
+- The Builder does the work (`TopologyBackend.add_interface` / `remove_interface`: deploy incrementally first - the adapter is
+  hot-added, also to a running VM - then write the file) and keeps the interface in the optional top-level key `extra_interfaces:
+  {NodeName: [ifname, ...]}` of the topology file. A file without the key loads exactly as before. `app/topology.py` hands the key to
+  `Graph(nodes, edges, extra_interfaces=...)`, so `GET /topology` and `nodesData[name].interfaces` list such an interface with
+  `null` as its neighbour; the Link dialog treats it as **free** (not "in use"). The key survives project export/import (`.topoproj`
+  carries the file as written), the library, and the design canvas (`from_topology_yaml`/`to_topology_yaml_dict`, and a staged copy
+  of the live topology).
+- After a successful add to a **running** VM the page says that the guest has to detect the new card: Windows and most Linux
+  systems do it on their own, otherwise `echo 1 > /sys/bus/pci/rescan` as root in the guest; the card gets no IP address. A stopped VM
+  gets no hint.
 
 ## Staging several live edits
 
@@ -1117,6 +1153,8 @@ same restart flow as host changes. Import and live edits require a selected proj
   `GET /topology` (static graph, 503 while `app.state.graph` is down),
   `GET /nodes` (graph merged with live GNS3/ESXi state), `GET/POST
   /layout`.
+- `POST /nodes/{name}/interfaces`, `DELETE /nodes/{name}/interfaces/{interface}` - an ESXi VM's adapter without a link, see
+  "Interfaces without a link" above.
 - `GET /templates`, `POST /nodes`, `DELETE /nodes/{name}`, `POST
   /links`, `DELETE /links/{node1}/{node2}[?if1=..&if2=..]` - live add/remove.
 - `POST /nodes/{name}/start`, `.../stop`, `.../reload` - node lifecycle.

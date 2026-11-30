@@ -50,6 +50,34 @@ class _FakeBackend:
         data.setdefault("edges", []).append([node1, if1, node2, if2])
         self._write(topology_file, data)
 
+    def add_interface(self, topology_file, node, interface):
+        """What the Builder does (its own tests cover the deploy): record the interface as `extra_interfaces` of the node."""
+        self.calls.append(("add_interface", topology_file, node, interface))
+        data = self._read(topology_file)
+        extras = data.setdefault("extra_interfaces", {})
+        used_by_a_link = any(
+            node in (edge[0], edge[2]) for edge in data.get("edges", [])
+        )
+        # like the Builder: a VM with no interface at all has an implicit `eth0` that is not in the file; it is written out
+        # together with the first extra interface, because the graph no longer adds it once another interface exists
+        if node not in extras and not used_by_a_link and interface != "eth0":
+            extras[node] = ["eth0"]
+        extras.setdefault(node, []).append(interface)
+        self._write(topology_file, data)
+
+    def remove_interface(self, topology_file, node, interface):
+        self.calls.append(("remove_interface", topology_file, node, interface))
+        data = self._read(topology_file)
+        extra = data.get("extra_interfaces", {})
+        if interface not in extra.get(node, []):
+            raise ValueError(f"{node} has no extra interface {interface}")
+        extra[node].remove(interface)
+        if not extra[node]:
+            del extra[node]
+        if not extra:
+            data.pop("extra_interfaces", None)
+        self._write(topology_file, data)
+
     def remove_link(self, topology_file, node1, node2, if1=None, if2=None):
         self.calls.append(
             ("remove_link", topology_file, node1, node2)

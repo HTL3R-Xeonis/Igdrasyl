@@ -164,6 +164,38 @@ def temp_topology_file(tmp_path, app_state):
         Settings.TOPOLOGY_FILE = original
 
 
+@pytest.fixture(autouse=True)
+def _graph_accepts_extra_interfaces(monkeypatch):
+    """
+    The Builder's Graph(nodes, edges, extra_interfaces=None) creates the interfaces of `extra_interfaces: {node: [name]}` with
+    no neighbour. An installed Builder that predates it is given a stand-in with the same contract, so these tests do not depend
+    on which Builder version is installed; a newer one is used as it is.
+    """
+    import inspect
+
+    import app.topology as topology_module
+
+    if (
+        "extra_interfaces"
+        in inspect.signature(topology_module.Graph.__init__).parameters
+    ):
+        return
+    real = topology_module.Graph
+
+    class GraphWithExtraInterfaces(real):
+        def __init__(self, nodes, edges, extra_interfaces=None):
+            super().__init__(nodes, edges)
+            for node, names in (extra_interfaces or {}).items():
+                # like the real Builder: an ESXi VM that has extra interfaces and no link gets no implicit default `eth0`
+                # (the default only exists while the VM has no interface at all; add_interface writes it out explicitly)
+                if names and not any(node in (edge[0], edge[2]) for edge in edges):
+                    self.nodes[node].interfaces.pop("eth0", None)
+                for name in names:
+                    self.nodes[node].add_interface(name)
+
+    monkeypatch.setattr(topology_module, "Graph", GraphWithExtraInterfaces)
+
+
 @pytest.fixture
 def graph():
     """The small fixture topology (R1 router, SW1 VPCS switch, VM1 ESXi VM)."""
@@ -200,6 +232,8 @@ def app_state(graph, monkeypatch):
     app.state.design_history = None
     app.state.staged_edit = None
     app.state.gns3_vm_deploy_job = None
+    # a fake backend one test put there must not be found by the next one (route_robustness crawls with whatever is set)
+    app.state.topology_backend = None
     return app.state
 
 

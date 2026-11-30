@@ -270,3 +270,13 @@ def test_deleting_a_project_removes_its_configs_too(client):
 
 def test_the_active_hosts_project_configs_endpoint_needs_a_selected_project(client):
     assert client.get("/project/configs").status_code == 409
+
+
+def test_a_library_project_with_extra_interfaces_is_accepted_and_kept(client):
+    text = (
+        "nodes:\n  - names: [VM1]\n    role: VM\n    image: debian\nedges: []\n"
+        "extra_interfaces:\n  VM1: [eth1]\n"
+    )
+    project = project_library.create("Extra", text)
+    assert project_library.topology_path(project["id"]).read_text() == text
+    assert client.get(f"/projects/{project['id']}/download").text == text
