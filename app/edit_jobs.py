@@ -98,6 +98,24 @@ def current_edit_job(app: FastAPI) -> EditJob | None:
     return None
 
 
+def unseen_jobs(app: FastAPI) -> list[EditJob]:
+    """
+    Every job a returning page should pick up, oldest first: all that are still running and all that finished unseen (within an
+    hour). Several adds can run at once (they queue on the live lock), so one page may have to follow more than one.
+    """
+    now = time.time()
+    return [
+        job
+        for job in _jobs(app).values()
+        if job.status == "running"
+        or (
+            not job.acknowledged
+            and job.finished_at is not None
+            and now - job.finished_at < _UNACKNOWLEDGED_WINDOW_SECONDS
+        )
+    ]
+
+
 def _prune_finished(jobs: dict[str, EditJob]) -> None:
     finished = [job_id for job_id, job in jobs.items() if job.status != "running"]
     for job_id in finished[: len(finished) - _MAX_FINISHED_JOBS]:

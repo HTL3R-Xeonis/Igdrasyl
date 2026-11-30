@@ -114,6 +114,21 @@ function formatElapsedSeconds(seconds) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
+// The running jobs this page follows (job id -> {name, job}), so the status bar can say what all of them are doing.
+const nodeJobStates = new Map();
+
+function renderNodeJobStatus() {
+  const entries = [...nodeJobStates.values()];
+  if (entries.length === 0) return;
+  if (entries.length === 1) {
+    setMenubarBusy(nodeJobBusyText(entries[0].name, entries[0].job));
+    return;
+  }
+  const parts = entries.map(({ name, job }) =>
+    `"${name}" ${job.phase === "queued" ? "waiting" : "deploying"} ${formatElapsedSeconds(job.elapsed_seconds)}`);
+  setMenubarBusy(`Adding ${entries.length} nodes: ${parts.join("; ")}…`);
+}
+
 // What the status bar says about a running job: it may still be waiting behind another change to the lab (only one change
 // runs at a time), which is not the same as deploying.
 function nodeJobBusyText(name, job) {
@@ -158,7 +173,8 @@ async function waitForNodeJob(jobId, name) {
       failedPolls = 0;
       const job = await resp.json();
       if (job.status === "running") {
-        setMenubarBusy(nodeJobBusyText(name, job));
+        nodeJobStates.set(jobId, { name, job });
+        renderNodeJobStatus();
         continue;
       }
       acknowledgeNodeJob(jobId);
@@ -167,40 +183,58 @@ async function waitForNodeJob(jobId, name) {
     }
   } finally {
     watchedNodeJobs.delete(jobId);
+    nodeJobStates.delete(jobId);
   }
 }
 
-// A page that was left or reloaded while a node was being added: picks the job up again (still running, or finished while
-// nobody was looking - a failure must not go unseen) and shows its end.
+// A page that was left or reloaded while nodes were being added: picks every job up again (still running, or finished while
+// nobody was looking - a failure must not go unseen) and shows its end. Several adds can run at once, one waiting behind the other.
 async function resumeRunningNodeJob() {
-  let current;
+  let jobs;
   try {
-    const resp = await fetch("/node-jobs/current", { cache: "no-store" });
+    const resp = await fetch("/node-jobs/unseen", { cache: "no-store" });
     if (!resp.ok) return;
-    current = await resp.json();
+    jobs = (await resp.json()).jobs || [];
   } catch (error) {
     return;
   }
-  if (!current || !current.job_id || watchedNodeJobs.has(current.job_id)) return;
-  const name = current.label || "node";
-  pendingNodeNames.add(name);
+  jobs = jobs.filter((job) => job.job_id && !watchedNodeJobs.has(job.job_id));
+  if (jobs.length === 0) return;
+  for (const job of jobs) pendingNodeNames.add(job.label || "node");
   try {
-    let job = current;
-    if (current.status === "running") {
-      setMenubarBusy(nodeJobBusyText(name, current));
-      job = await waitForNodeJob(current.job_id, name);
+    // All running jobs are followed at the same time (this only polls and updates the status bar) ...
+    const outcomes = await Promise.all(jobs.map(async (job) => {
+      const name = job.label || "node";
+      try {
+        if (job.status === "running") {
+          nodeJobStates.set(job.job_id, { name, job });
+          renderNodeJobStatus();
+          return { name, job: await waitForNodeJob(job.job_id, name) };
+        }
+        acknowledgeNodeJob(job.job_id);
+        if (job.status === "error") throw new Error(job.error || "the deploy failed");
+        return { name, job };
+      } catch (err) {
+        return { name, error: err };
+      }
+    }));
+    // ... and their ends are shown one after the other.
+    const added = outcomes.filter((outcome) => !outcome.error);
+    if (added.length > 0) {
+      await loadCanvas();
+      setMenubarMessage(`Added ${added.map((outcome) => `"${outcome.name}"`).join(", ")}.`);
     } else {
-      acknowledgeNodeJob(current.job_id);
-      if (current.status === "error") throw new Error(current.error || "the deploy failed");
+      clearMenubarStatus();
     }
-    await loadCanvas();
-    setMenubarMessage(`Added "${name}".`);
-    await showBuilderWarnings(`"${name}" was added, but`, job.warnings);
-  } catch (err) {
-    clearMenubarStatus();
-    await showAlert(`Failed to add node "${name}": ${err.message || err}`);
+    for (const outcome of outcomes) {
+      if (outcome.error) {
+        await showAlert(`Failed to add node "${outcome.name}": ${outcome.error.message || outcome.error}`);
+      } else {
+        await showBuilderWarnings(`"${outcome.name}" was added, but`, outcome.job.warnings);
+      }
+    }
   } finally {
-    pendingNodeNames.delete(name);
+    for (const job of jobs) pendingNodeNames.delete(job.label || "node");
   }
 }
 function nodeNameTaken(name) {

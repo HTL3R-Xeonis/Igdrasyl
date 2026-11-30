@@ -951,8 +951,9 @@ page therefore sends `POST /nodes` with `"background": true` (and the position `
 name (a bad or taken name is still an immediate 400), starts the deploy on its own thread (`app/edit_jobs.py`) and answers `202
 {"job_id"}` at once. The page polls `GET /node-jobs/{id}` (status `running`/`done`/`error`, the elapsed time shown in the status
 bar, the reason on an error, the Builder's `warnings` when done; while running `phase` is `queued` when the add waits behind another change to the lab and `deploying` once it holds the lock); the job saves the node's position itself when it is done.
-Leaving the canvas stops nothing: a page that opens later asks `GET /node-jobs/current` and follows the job that is still
-running or shows the one that finished unseen (a failure is not lost), then `POST /node-jobs/{id}/acknowledge`. Jobs live in
+Leaving the canvas stops nothing: a page that opens later asks `GET /node-jobs/unseen` and follows every job that is still
+running (several adds can run at once, one waiting behind the other; the status bar names all of them) and shows every one that
+finished unseen (a failure is not lost), then `POST /node-jobs/{id}/acknowledge`. (`GET /node-jobs/current` gives only the newest.) Jobs live in
 memory: after a restart of the backend a job is gone and the page says to reload and look. Without `"background"` the request
 waits for the deploy and answers as before (scripts); a gateway answers a read timeout with 504, not 502.
 

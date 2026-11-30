@@ -114,7 +114,7 @@ test("polls that keep failing end the wait with a reason that tells to reload", 
 
 test("a returning page with no job does nothing", async () => {
   const world = load({});
-  world.sandbox.fetch = scripted(world.log, { "/node-jobs/current": [json(200, { job_id: null })] });
+  world.sandbox.fetch = scripted(world.log, { "/node-jobs/unseen": [json(200, { jobs: [] })] });
   await world.api.resumeRunningNodeJob();
   assert.deepEqual([world.log.busy, world.log.messages, world.log.alerts], [[], [], []]);
   assert.equal(world.log.loaded, 0);
@@ -123,7 +123,7 @@ test("a returning page with no job does nothing", async () => {
 test("a returning page waits for the running job, then shows the node", async () => {
   const world = load({});
   world.sandbox.fetch = scripted(world.log, {
-    "/node-jobs/current": [json(200, { job_id: "j6", label: "PC6", status: "running", elapsed_seconds: 100 })],
+    "/node-jobs/unseen": [json(200, { jobs: [{ job_id: "j6", label: "PC6", status: "running", elapsed_seconds: 100 }] })],
     "/node-jobs/j6": [json(200, { status: "done" })],
   });
   await world.api.resumeRunningNodeJob();
@@ -136,7 +136,7 @@ test("a returning page waits for the running job, then shows the node", async ()
 test("a job that failed while nobody looked is shown to the next page that opens", async () => {
   const world = load({});
   world.sandbox.fetch = scripted(world.log, {
-    "/node-jobs/current": [json(200, { job_id: "j7", label: "PC7", status: "error", error: "deploy failed", error_status: 502 })],
+    "/node-jobs/unseen": [json(200, { jobs: [{ job_id: "j7", label: "PC7", status: "error", error: "deploy failed", error_status: 502 }] })],
   });
   await world.api.resumeRunningNodeJob();
   assert.equal(world.log.alerts.length, 1);
@@ -149,7 +149,7 @@ test("a job this page already follows is not followed twice", async () => {
   const world = load({});
   world.api.watchedNodeJobs.add("j8");
   world.sandbox.fetch = scripted(world.log, {
-    "/node-jobs/current": [json(200, { job_id: "j8", label: "PC8", status: "running", elapsed_seconds: 1 })],
+    "/node-jobs/unseen": [json(200, { jobs: [{ job_id: "j8", label: "PC8", status: "running", elapsed_seconds: 1 }] })],
   });
   await world.api.resumeRunningNodeJob();
   assert.deepEqual(world.log.busy, []);
@@ -175,4 +175,50 @@ test("the status bar of a followed job follows its phase", async () => {
   await world.api.waitForNodeJob("j9", "PC9");
   assert.match(world.log.busy[0], /waiting for another change/);
   assert.match(world.log.busy[1], /deploying live, 11:40/);
+});
+
+test("a returning page follows every running job and shows all of their ends", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/unseen": [json(200, { jobs: [
+      { job_id: "a1", label: "PC1", status: "running", phase: "deploying", elapsed_seconds: 100 },
+      { job_id: "a2", label: "PC2", status: "running", phase: "queued", elapsed_seconds: 60 },
+    ] })],
+    "/node-jobs/a1": [json(200, { status: "running", phase: "deploying", elapsed_seconds: 110 }), json(200, { status: "done", warnings: ["port corrected"] })],
+    "/node-jobs/a2": [json(200, { status: "running", phase: "queued", elapsed_seconds: 70 }), json(200, { status: "done" })],
+  });
+  await world.api.resumeRunningNodeJob();
+  assert.ok(world.log.busy.some((text) => /Adding 2 nodes: "PC1" deploying .*; "PC2" waiting/.test(text)), world.log.busy.join(" | "));
+  assert.equal(world.log.loaded, 1); // one reload for both
+  assert.deepEqual(world.log.messages, ['Added "PC1", "PC2".']);
+  assert.deepEqual(world.log.warnings.map((entry) => entry[0]), ['"PC1" was added, but', '"PC2" was added, but']);
+  assert.equal(world.log.acks.length, 2);
+  assert.equal(world.sandbox.pendingNodeNames.size, 0);
+  assert.equal(world.api.watchedNodeJobs.size, 0);
+});
+
+test("one job that failed does not hide the other one that was added", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/unseen": [json(200, { jobs: [
+      { job_id: "b1", label: "PC1", status: "error", error: "Image not found", error_status: 400 },
+      { job_id: "b2", label: "PC2", status: "done", warnings: [] },
+    ] })],
+  });
+  await world.api.resumeRunningNodeJob();
+  assert.equal(world.log.alerts.length, 1);
+  assert.match(world.log.alerts[0], /Failed to add node "PC1": Image not found/);
+  assert.deepEqual(world.log.messages, ['Added "PC2".']);
+  assert.equal(world.log.loaded, 1);
+  assert.equal(world.log.acks.length, 2);
+});
+
+test("with only failures the status is cleared and the canvas is not reloaded for nothing", async () => {
+  const world = load({});
+  world.sandbox.fetch = scripted(world.log, {
+    "/node-jobs/unseen": [json(200, { jobs: [{ job_id: "c1", label: "PC1", status: "error", error: "boom", error_status: 502 }] })],
+  });
+  await world.api.resumeRunningNodeJob();
+  assert.equal(world.log.loaded, 0);
+  assert.ok(world.log.cleared >= 1);
 });

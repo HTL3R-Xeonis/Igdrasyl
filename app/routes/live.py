@@ -321,6 +321,15 @@ def current_node_job() -> dict[str, Any]:
     return job.as_dict()
 
 
+@app.get("/node-jobs/unseen")
+def unseen_node_jobs() -> dict[str, Any]:
+    """
+    All live node changes a returning page should pick up, oldest first: the ones still running and the ones that finished
+    unseen (see edit_jobs.unseen_jobs). {"jobs": []} when there is none.
+    """
+    return {"jobs": [job.as_dict() for job in edit_jobs.unseen_jobs(app)]}
+
+
 @app.post("/node-jobs/{job_id}/acknowledge")
 def acknowledge_node_job(job_id: str) -> dict[str, bool]:
     """A page has shown the end of the job: it is not offered to pages that open later."""

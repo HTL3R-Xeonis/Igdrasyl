@@ -144,6 +144,7 @@ def test_a_page_that_returns_finds_the_running_job_and_a_finished_unseen_one(
     client, app_state, temp_topology_file
 ):
     assert client.get("/node-jobs/current").json() == {"job_id": None}
+    assert client.get("/node-jobs/unseen").json() == {"jobs": []}
     fake = _BlockingBackend()
     app_state.topology_backend = fake
     job = client.post("/nodes", json={**NODE, "background": True}).json()
@@ -250,3 +251,32 @@ def test_a_job_waiting_behind_another_change_says_so_until_its_deploy_starts(
     ended = _wait_for_end(client, second["job_id"])
     assert ended["status"] == "done" and "phase" not in ended
     assert {"PC1", "PC2"} <= set(app_state.graph.nodes)
+
+
+def test_unseen_lists_every_running_and_every_unacknowledged_finished_job(
+    client, app_state, temp_topology_file
+):
+    """Several adds can run at once; a returning page must be told about all of them, oldest first, not only the newest."""
+    fake = _BlockingBackend()
+    app_state.topology_backend = fake
+    first = client.post("/nodes", json={**NODE, "background": True}).json()
+    assert fake.entered.wait(5)
+    second = client.post(
+        "/nodes", json={**NODE, "name": "PC2", "background": True}
+    ).json()
+
+    listed = client.get("/node-jobs/unseen").json()["jobs"]
+    assert [job["job_id"] for job in listed] == [first["job_id"], second["job_id"]]
+    assert [job["phase"] for job in listed] == ["deploying", "queued"]
+
+    fake.release.set()
+    _wait_for_end(client, first["job_id"])
+    _wait_for_end(client, second["job_id"])
+    finished = client.get("/node-jobs/unseen").json()["jobs"]
+    assert [job["status"] for job in finished] == ["done", "done"]
+
+    client.post(f"/node-jobs/{first['job_id']}/acknowledge")
+    left = client.get("/node-jobs/unseen").json()["jobs"]
+    assert [job["job_id"] for job in left] == [second["job_id"]]
+    client.post(f"/node-jobs/{second['job_id']}/acknowledge")
+    assert client.get("/node-jobs/unseen").json() == {"jobs": []}
