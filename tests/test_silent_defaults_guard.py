@@ -171,3 +171,20 @@ def test_link_conditions_are_validated_not_coerced_to_zero():
     script = read_app_js()
     assert "parseInt(document.getElementById(id).value, 10) || 0" not in script
     assert "function readLinkCondition(" in script
+
+
+def test_a_failed_answer_is_never_read_as_json_directly_in_the_frontend():
+    """
+    `(await resp.json()).detail` on a failed answer throws a SyntaxError when a proxy answered in plain text ("Upstream
+    unreachable: ..."), and the user then sees "Unexpected token 'U'" instead of the reason. responseReason(resp) reads it
+    safely (JSON detail, else the status with a hint for a gateway error).
+    """
+    unsafe = re.compile(r"\(\s*await\s+\w+\.json\(\)\s*\)\.detail")
+    found = {
+        path.name: len(unsafe.findall(path.read_text(encoding="utf-8")))
+        for path in _scripts()
+    }
+    found = {name: count for name, count in found.items() if count}
+    assert not found, (
+        f"use `await responseReason(resp)` instead of `(await resp.json()).detail`: {found}"
+    )

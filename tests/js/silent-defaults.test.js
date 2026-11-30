@@ -28,7 +28,16 @@ test("responseReason prefers the server's detail and falls back to the status", 
   const { api } = load("core.js", coreFunctions, {});
   assert.equal(await api.responseReason(jsonResponse(409, { detail: "node exists" })), "node exists");
   assert.equal(await api.responseReason(jsonResponse(422, { detail: [{ msg: "bad a" }, { msg: "bad b" }] })), "bad a; bad b");
-  assert.equal(await api.responseReason({ ok: false, status: 502, json: async () => { throw new SyntaxError("html"); } }), "HTTP 502");
+  assert.equal(await api.responseReason({ ok: false, status: 500, json: async () => { throw new SyntaxError("html"); } }), "HTTP 500");
+  // the gateway answers an unreachable backend in plain text ("Upstream unreachable: ..."): say what that means
+  const gateway = await api.responseReason({ ok: false, status: 502, json: async () => { throw new SyntaxError("Unexpected token 'U'"); } });
+  assert.match(gateway, /^HTTP 502: the backend could not be reached/);
+  assert.doesNotMatch(gateway, /SyntaxError|Unexpected token|Upstream/);
+  // a backend that is slow (not down) is a 504 and must not be called unreachable: the action may still be running
+  const slow = await api.responseReason({ ok: false, status: 504, json: async () => { throw new SyntaxError("Unexpected token 'U'"); } });
+  assert.match(slow, /^HTTP 504: the backend did not answer in time/);
+  assert.match(slow, /still be running/);
+  assert.doesNotMatch(slow, /could not be reached/);
 });
 
 test("saveJson says why a save was refused, and when the server cannot be reached", async () => {

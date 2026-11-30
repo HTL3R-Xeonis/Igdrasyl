@@ -469,8 +469,9 @@ function showAlert(message, opts = {}) {
   return openModal({ mode: "alert", title: opts.title || "Notice", message });
 }
 // The reason a failed request gives: the server's "detail" text when the body is JSON with one (validation errors are
-// flattened to their messages), otherwise the bare HTTP status - never an empty string, so a message built from it is
-// always telling the user something.
+// flattened to their messages), otherwise the bare HTTP status (with a hint for a gateway error) - never an empty string,
+// so a message built from it is always telling the user something. Never read a failed answer with resp.json() directly:
+// a proxy answers in plain text and the parse error would replace the reason (tests/test_silent_defaults_guard.py).
 async function responseReason(resp) {
   try {
     const body = await resp.json();
@@ -479,7 +480,14 @@ async function responseReason(resp) {
       return body.detail.map((item) => item.msg || JSON.stringify(item)).join("; ");
     }
   } catch (err) {
-    // not a JSON body (a proxy error page): the status below is all there is
+    // not a JSON body (the gateway answers a failed hop with plain text): the status below is all there is
+  }
+  // 502/503/504 come from the gateway or a proxy in front of the backend, not from the backend itself.
+  if (resp.status === 504) {
+    return "HTTP 504: the backend did not answer in time - the action may still be running there, check the canvas before repeating it";
+  }
+  if (resp.status === 502 || resp.status === 503) {
+    return `HTTP ${resp.status}: the backend could not be reached (it may be restarting) - wait a moment and try again`;
   }
   return `HTTP ${resp.status}`;
 }

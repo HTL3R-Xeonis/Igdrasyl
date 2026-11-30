@@ -341,7 +341,7 @@ async function deleteHostProfile(filename) {
   }
   const resp = await fetch(`/settings-profiles/${encodeURIComponent(filename)}`, { method: "DELETE" });
   if (!resp.ok) {
-    await showAlert(`Delete failed: ${(await resp.json()).detail || resp.status}`, { title: "Delete host" });
+    await showAlert(`Delete failed: ${await responseReason(resp)}`, { title: "Delete host" });
     return;
   }
   await loadLandingHostGrid();
@@ -358,7 +358,7 @@ document.getElementById("landing-upload-input").addEventListener("change", async
   formData.append("file", file);
   const resp = await fetch("/settings-profiles", { method: "POST", body: formData });
   if (!resp.ok) {
-    await showAlert(`Upload failed: ${(await resp.json()).detail || resp.status}`, { title: "Add host" });
+    await showAlert(`Upload failed: ${await responseReason(resp)}`, { title: "Add host" });
     return;
   }
   await loadLandingHostGrid();

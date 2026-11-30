@@ -43,6 +43,8 @@ GetTarget = Callable[[dict], Target | None]
 
 # Stripped from both directions: forwarding these verbatim either duplicates what uvicorn/the
 # upstream server already frames itself (Transfer-Encoding) or leaks a hop that ended at the gateway.
+# How long the gateway waits for a backend to start answering (connect 5 s, then this many seconds of silence).
+_READ_TIMEOUT_SECONDS = 300
 _HOP_BY_HOP = frozenset(
     {
         "connection",
@@ -135,7 +137,7 @@ def _do_http_proxy(
             headers=headers,
             data=body,
             stream=True,
-            timeout=(5, 300),
+            timeout=(5, _READ_TIMEOUT_SECONDS),
             allow_redirects=False,
         ) as response:
             response_headers = [
@@ -178,17 +180,24 @@ def _do_http_proxy(
                 }
             )
             return
+        # A backend that is reachable but did not answer within the read timeout is still working (a live add-node that
+        # imports VMs can take longer than that): 504 and a text that says so, not the "unreachable" of a refused connection.
+        timed_out = isinstance(exc, requests.exceptions.ReadTimeout)
         send_async(
             {
                 "type": "http.response.start",
-                "status": 502,
+                "status": 504 if timed_out else 502,
                 "headers": [(b"content-type", b"text/plain; charset=utf-8")],
             }
         )
         send_async(
             {
                 "type": "http.response.body",
-                "body": f"Upstream unreachable: {exc}".encode(),
+                "body": (
+                    f"Upstream timed out after {_READ_TIMEOUT_SECONDS} s: the backend is still working on it - {exc}"
+                    if timed_out
+                    else f"Upstream unreachable: {exc}"
+                ).encode(),
                 "more_body": False,
             }
         )

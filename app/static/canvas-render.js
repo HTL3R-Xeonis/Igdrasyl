@@ -501,7 +501,7 @@ async function callLifecycle(action, name) {
   try {
     const resp = await fetch(`/nodes/${encodeURIComponent(name)}/${action}`, { method: "POST" });
     if (!resp.ok) {
-      await showAlert(`Failed to ${action} node: ${(await resp.json()).detail || resp.status}`);
+      await showAlert(`Failed to ${action} node: ${await responseReason(resp)}`);
       return;
     }
     await loadCanvas();
@@ -521,7 +521,7 @@ document.getElementById("selected-delete-btn").addEventListener("click", async (
   try {
     const resp = await fetch(apiPath(`/nodes/${encodeURIComponent(name)}`), { method: "DELETE" });
     if (!resp.ok) {
-      await showAlert(`Failed to delete node: ${(await resp.json()).detail || resp.status}`);
+      await showAlert(`Failed to delete node: ${await responseReason(resp)}`);
       return;
     }
     closeSessionsForNode(name);

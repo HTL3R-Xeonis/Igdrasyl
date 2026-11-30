@@ -185,6 +185,27 @@ def test_fetch_callers_keep_the_plain_502_text():
     assert response.text.startswith("Upstream unreachable")
 
 
+def test_a_backend_that_is_slow_is_a_504_not_unreachable(monkeypatch):
+    """A live add-node that imports VMs ran past the read timeout (testbox, 2026-11-30): say it timed out, not that it is down."""
+    import requests
+
+    from app import proxy
+
+    def slow(*args, **kwargs):
+        raise requests.exceptions.ReadTimeout("Read timed out. (read timeout=300)")
+
+    monkeypatch.setattr(proxy.requests, "request", slow)
+    client = _proxy_to_nothing(lambda scope: ("lab.yml", "unreachable"))
+    response = client.post(
+        "/nodes", json={"name": "PC6"}, headers={"Accept": "application/json"}
+    )
+    assert response.status_code == 504
+    assert response.headers["content-type"].startswith("text/plain")
+    assert response.text.startswith("Upstream timed out after 300 s")
+    assert "still working" in response.text
+    assert "unreachable" not in response.text
+
+
 def test_only_a_get_navigation_gets_the_card():
     client = _proxy_to_nothing(lambda scope: ("lab.yml", "unreachable"))
     response = client.post("/anything", headers=HTML, content=b"x")

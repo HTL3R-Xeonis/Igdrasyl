@@ -201,7 +201,7 @@ async function callLinkCapture(action, node1, if1, node2, if2) {
       { method: "POST" }
     );
     if (!resp.ok) {
-      await showAlert(`Failed to ${action} capture: ${(await resp.json()).detail || resp.status}`);
+      await showAlert(`Failed to ${action} capture: ${await responseReason(resp)}`);
       return;
     }
     await refreshLiveLinks();

@@ -158,7 +158,7 @@ async function placeNodeAt(point) {
     });
     if (!resp.ok) {
       clearMenubarStatus();
-      await showAlert(`Failed to add node: ${(await resp.json()).detail || resp.status}`);
+      await showAlert(`Failed to add node: ${await responseReason(resp)}`);
       return;
     }
     const added = await resp.json().catch(() => ({}));

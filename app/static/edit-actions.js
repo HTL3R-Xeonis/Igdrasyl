@@ -532,7 +532,7 @@ async function deleteNodesMany(names) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ nodes: names }),
       });
-      if (!resp.ok) { await showAlert(`Failed to delete: ${(await resp.json()).detail || resp.status}`); return; }
+      if (!resp.ok) { await showAlert(`Failed to delete: ${await responseReason(resp)}`); return; }
     } else {
       for (const [index, name] of names.entries()) {
         setMenubarProgress("Deleting nodes…", index, names.length);
@@ -738,7 +738,7 @@ async function createLink(node1, if1, node2, if2) {
     });
     if (!resp.ok) {
       clearMenubarStatus();
-      await showAlert(`Failed to add link: ${(await resp.json()).detail || resp.status}`);
+      await showAlert(`Failed to add link: ${await responseReason(resp)}`);
       return;
     }
     const added = await resp.json().catch(() => ({}));
@@ -760,7 +760,7 @@ async function deleteLink(node1, if1, node2, if2) {
     );
     if (!resp.ok) {
       clearMenubarStatus();
-      await showAlert(`Failed to delete link: ${(await resp.json()).detail || resp.status}`);
+      await showAlert(`Failed to delete link: ${await responseReason(resp)}`);
       return;
     }
     await loadCanvas();
