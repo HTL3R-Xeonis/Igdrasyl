@@ -73,6 +73,31 @@ def test_a_vm_that_is_not_on_esxi_is_reported():
         esxi_ports.list_esxi_node_ports(app, "PC4")
 
 
+def _vlan_link(port_group, peer="PC5"):
+    return SimpleNamespace(
+        neighbour=SimpleNamespace(name=peer), vlan=SimpleNamespace(name=port_group)
+    )
+
+
+def test_the_adapter_on_the_peers_port_group_of_a_direct_esxi_link_is_found():
+    # PC5 (the peer) sits on "PC4_eth1", the group named after PC4 - the topology says it is PC5's eth0
+    vm = _vm(_nic("PC4_eth1", "00:50:56:aa:bb:ee"))
+    app = _app(vm, {"eth0": _vlan_link("PC4_eth1", "PC4")}, node_name="PC5")
+
+    ports = esxi_ports.list_esxi_node_ports(app, "PC5")
+
+    assert ports == [{"name": "eth0", "in_use": True, "mac": "00:50:56:aa:bb:ee"}]
+
+
+def test_an_adapter_on_another_nodes_group_that_is_none_of_the_nodes_interfaces_stays_out():
+    vm = _vm(_nic("PC4_eth1"), _nic("PC5_eth0"))
+    app = _app(vm, {"eth0": _vlan_link("PC5_eth0")}, node_name="PC5")
+
+    ports = esxi_ports.list_esxi_node_ports(app, "PC5")
+
+    assert [p["name"] for p in ports] == ["eth0"]
+
+
 def test_the_prefix_must_match_the_whole_node_name():
     # "PC4" must not claim the adapters of a node called "PC4_B"'s "eth0" only because the text begins the same way
     assert esxi_ports.interface_from_port_group("PC4", "PC4_B_eth0", []) == "B_eth0"
