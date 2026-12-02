@@ -76,6 +76,29 @@ def topology() -> list[dict[str, Any]]:
     ]
 
 
+def esxi_power_states(esxi_connection, names: list[str]) -> dict[str, str | None]:
+    """
+    The power state of every named ESXi VM (None: no such VM). With a Builder that has ``get_vms`` it is ONE read of
+    the host's VM list for all of them; looking each VM up with get_vm took ~108 ms per VM plus one more round trip
+    for its power state, ~0.5 s for /nodes with six VMs (finding F56, measured 2026-12-02). An older Builder without
+    ``get_vms`` still gets the per-VM lookup.
+    """
+    if not names:
+        return {}
+    get_vms = getattr(esxi_connection, "get_vms", None)
+    if callable(get_vms):
+        rows = get_vms(names)
+        return {
+            name: (row.power_state if row is not None else None)
+            for name, row in rows.items()
+        }
+    states: dict[str, str | None] = {}
+    for name in names:
+        vm = esxi_connection.get_vm(name)
+        states[name] = str(vm.runtime.powerState) if vm is not None else None
+    return states
+
+
 @app.get("/nodes")
 def nodes() -> list[dict[str, Any]]:
     """
@@ -109,6 +132,16 @@ def nodes() -> list[dict[str, Any]]:
         # The GNS3 VM does not answer (powered off, still booting): the page polls this and falls back to "no live state"
         raise HTTPException(503, f"The GNS3 VM could not be reached: {exc}") from exc
 
+    esxi_names = [
+        node.name
+        for node in app.state.graph.nodes.values()
+        if node.env == Environment.ON_ESXI
+    ]
+    try:
+        power_states = esxi_power_states(app.state.esxi_connection, esxi_names)
+    except LIVE_READ_ERRORS as exc:
+        raise HTTPException(503, f"ESXi could not be reached: {exc}") from exc
+
     result = []
     for node in app.state.graph.nodes.values():
         entry: dict[str, Any] = {
@@ -120,11 +153,7 @@ def nodes() -> list[dict[str, Any]]:
         if node.env == Environment.ON_ESXI:
             if live is not None:
                 entry["gns3_node_id"] = live.get("node_id")
-            try:
-                vm = app.state.esxi_connection.get_vm(node.name)
-            except LIVE_READ_ERRORS as exc:
-                raise HTTPException(503, f"ESXi could not be reached: {exc}") from exc
-            entry["status"] = str(vm.runtime.powerState) if vm is not None else None
+            entry["status"] = power_states.get(node.name)
             entry["console_port"] = None
             entry["console_type"] = None
         elif live is not None:

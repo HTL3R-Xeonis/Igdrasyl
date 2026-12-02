@@ -423,9 +423,9 @@ def test_nodes_resolves_esxi_power_state_independent_of_gns3_project(client, app
     even though ESXi VM status is a fully independent data source.
     """
     app_state.project_id = None  # no live GNS3 project at all
-    fake_vm = MagicMock()
-    fake_vm.runtime.powerState = "poweredOn"
-    app_state.esxi_connection.get_vm.return_value = fake_vm
+    app_state.esxi_connection.get_vms.side_effect = lambda names: {
+        name: MagicMock(power_state="poweredOn") for name in names
+    }
 
     resp = client.get("/nodes")
     assert resp.status_code == 200, resp.text
@@ -435,7 +435,7 @@ def test_nodes_resolves_esxi_power_state_independent_of_gns3_project(client, app
 
 def test_nodes_esxi_status_none_when_vm_not_found(client, app_state):
     app_state.project_id = None
-    app_state.esxi_connection.get_vm.return_value = None
+    app_state.esxi_connection.get_vms.side_effect = lambda names: dict.fromkeys(names)
 
     resp = client.get("/nodes")
     assert resp.status_code == 200
@@ -464,7 +464,7 @@ def test_nodes_esxi_status_ignores_a_stale_gns3_cloud_node_entry(client, app_sta
             "console_type": "none",
         }
     ]
-    app_state.esxi_connection.get_vm.return_value = None
+    app_state.esxi_connection.get_vms.side_effect = lambda names: dict.fromkeys(names)
 
     with patch("app.gns3_state.GNS3Connection.list_project_nodes", return_value=live):
         resp = client.get("/nodes")
@@ -473,6 +473,50 @@ def test_nodes_esxi_status_ignores_a_stale_gns3_cloud_node_entry(client, app_sta
     by_name = {n["name"]: n for n in resp.json()}
     assert by_name["VM1"]["status"] is None
     assert by_name["VM1"]["gns3_node_id"] == "cloud-1"
+
+
+def test_nodes_reads_the_vm_list_once_for_all_esxi_nodes(client, app_state):
+    # F56: one get_vm per ESXi node (~108 ms each plus a power-state round trip) made /nodes take ~0.5 s
+    app_state.project_id = None
+    app_state.esxi_connection.get_vms.side_effect = lambda names: {
+        name: MagicMock(power_state="poweredOff") for name in names
+    }
+
+    resp = client.get("/nodes")
+
+    assert resp.status_code == 200
+    app_state.esxi_connection.get_vms.assert_called_once()
+    app_state.esxi_connection.get_vm.assert_not_called()
+    esxi = [n for n in app_state.graph.nodes.values() if n.env.name == "ON_ESXI"]
+    assert sorted(app_state.esxi_connection.get_vms.call_args.args[0]) == sorted(
+        n.name for n in esxi
+    )
+
+
+def test_nodes_still_works_with_an_older_builder_without_get_vms(client, app_state):
+    from types import SimpleNamespace
+
+    vm = MagicMock()
+    vm.runtime.powerState = "poweredOn"
+    app_state.project_id = None
+    app_state.esxi_connection = SimpleNamespace(get_vm=lambda name: vm)
+
+    resp = client.get("/nodes")
+
+    assert resp.status_code == 200
+    assert {n["name"]: n for n in resp.json()}["VM1"]["status"] == "poweredOn"
+
+
+def test_nodes_reports_an_ambiguous_vm_name_as_esxi_problem(client, app_state):
+    app_state.project_id = None
+    app_state.esxi_connection.get_vms.side_effect = RuntimeError(
+        "Multiple managed ESXi VMs match 'VM1'"
+    )
+
+    resp = client.get("/nodes")
+
+    assert resp.status_code == 503
+    assert "Multiple managed ESXi VMs" in resp.json()["detail"]
 
 
 def test_layout_get_returns_a_position_for_every_node(

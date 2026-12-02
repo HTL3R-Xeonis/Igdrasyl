@@ -106,6 +106,9 @@ reason until it is reachable, and the app connects by itself afterwards (10 s be
   re-established the last picture stays on screen. ESXi offers no remote resize of the guest resolution (no
   ExtendedDesktopSize, checked live) and sends mostly lossless rectangles, so a blurry picture is always browser
   scaling - the zoom in the toolbar says how much.
+- Node status (`GET /nodes`, polled by the page): the power state of all ESXi VMs comes from ONE read of the host's VM
+  list (`esxi_power_states` -> Mjonyr's `get_vms`), not one `get_vm` per VM - 536 ms became 58 ms with six VMs, 4 parallel
+  clients 1463 ms -> 156 ms (measured 2026-12-02). An older Mjonyr without `get_vms` still gets the per-VM lookup.
 - Config push: a second YAML file (raw CLI commands per device, not a
   structured schema - a uniform "send this verbatim" transport works
   across the whole heterogeneous device mix without a per-vendor
