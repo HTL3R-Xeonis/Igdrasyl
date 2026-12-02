@@ -748,6 +748,197 @@ function openConsole(nodeName) {
   openTerminalWebSocket(session, `${proto}//${location.host}/ws/console/${encodeURIComponent(nodeName)}`);
 }
 
+// ---- VM screen view ----
+// How a screen is fitted into its panel: "fit" shrinks a desktop that is larger than the panel and shows a smaller one
+// at its real size (never blown up - an enlarged desktop is only blurrier, not more readable); "1:1" always shows the real
+// pixels and scrolls. Remembered per browser.
+const VM_SCREEN_SCALE_KEY = "ginnungagap.screenScale";
+function savedScreenScaleMode() {
+  try {
+    return localStorage.getItem(VM_SCREEN_SCALE_KEY) === "1:1" ? "1:1" : "fit";
+  } catch (err) {
+    return "fit";
+  }
+}
+
+// ---- screen scaling (pure decision, no DOM; tests/test_vm_screen_scaling.py runs this block under node) ----
+// Whether noVNC has to shrink the desktop to
+// the viewport, and whether the browser may draw the result with sharp (nearest-neighbour) pixels - only when every
+// desktop pixel becomes a whole number of device pixels (e.g. 1:1 on a 200 % display), where smoothing only blurs.
+function screenScaleDecision(mode, fb, box, shownScale, devicePixelRatio) {
+  const fits = fb.w <= Math.floor(box.w) && fb.h <= Math.floor(box.h);
+  const shrink = mode === "fit" && !fits;
+  const device = shownScale * (devicePixelRatio || 1);
+  const crisp = device >= 0.999 && Math.abs(device - Math.round(device)) < 0.01;
+  return { shrink, crisp };
+}
+// ---- end screen scaling ----
+
+// The inner size a window needs to show this screen at its real size (toolbar and pop-out bar included), capped to the
+// monitor; null while the desktop size is not known yet.
+function screenWindowSize(session, view) {
+  const canvas = session.screenCanvas;
+  if (!canvas || !canvas.width || !canvas.height) return null;
+  const chrome = 72; // the pop-out bar and the screen toolbar
+  const scr = (view || window).screen;
+  return {
+    width: Math.min(canvas.width + 2, scr.availWidth - 16),
+    height: Math.min(canvas.height + chrome, scr.availHeight - 64),
+  };
+}
+
+// The screen's toolbar and viewport, built once per tab; every (re)connection only replaces the noVNC element inside it.
+function buildScreenFrame(session) {
+  session.bodyEl.innerHTML = "";
+  const bar = document.createElement("div");
+  bar.className = "screen-toolbar";
+  const info = document.createElement("span");
+  info.className = "screen-info";
+  const buttons = document.createElement("div");
+  buttons.className = "screen-buttons";
+  const mk = (text, onClick) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "screen-btn";
+    b.textContent = text;
+    b.addEventListener("click", onClick);
+    buttons.appendChild(b);
+    return b;
+  };
+  const fitBtn = mk("Fit", () => setScreenScaleMode(session, "fit"));
+  const realBtn = mk("1:1", () => setScreenScaleMode(session, "1:1"));
+  mk("Ctrl+Alt+Del", () => { if (session.rfb) session.rfb.sendCtrlAltDel(); });
+  const fullBtn = mk("Full screen", () => toggleScreenFullscreen(session));
+  bar.append(info, buttons);
+
+  const viewport = document.createElement("div");
+  viewport.className = "session-screen";
+  session.bodyEl.append(bar, viewport);
+
+  Object.assign(session, {
+    screenViewport: viewport, screenInfoEl: info, screenFitBtn: fitBtn, screenRealBtn: realBtn,
+    screenFullBtn: fullBtn, screenScaleMode: savedScreenScaleMode(), screenCanvas: null, screenAutoSized: null,
+  });
+  markScreenScaleMode(session);
+
+  // The panel can change size any time (side panel dragged, window resized, tab moved into its own window) and the VM
+  // can change its resolution; both re-fit the desktop. Observed per frame, so a burst of changes costs one re-fit.
+  let pending = false;
+  const refit = () => {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      applyScreenScale(session);
+    });
+  };
+  const sizeObserver = new ResizeObserver(refit);
+  sizeObserver.observe(viewport);
+  const fbObserver = new MutationObserver(refit);
+  // fired at the element itself, in whichever document (this page or a pop-out window) it is in right now
+  session.bodyEl.addEventListener("fullscreenchange", () => {
+    const doc = session.bodyEl.ownerDocument;
+    fullBtn.textContent = doc.fullscreenElement === session.bodyEl ? "Exit full screen" : "Full screen";
+    refit();
+  });
+  session.screenRefit = refit;
+  session.screenWatchCanvas = (canvas) => {
+    fbObserver.disconnect();
+    fbObserver.observe(canvas, { attributes: true, attributeFilter: ["width", "height"] });
+  };
+  session.screenCleanup = () => {
+    sizeObserver.disconnect();
+    fbObserver.disconnect();
+  };
+}
+
+function markScreenScaleMode(session) {
+  session.screenFitBtn.classList.toggle("active", session.screenScaleMode === "fit");
+  session.screenRealBtn.classList.toggle("active", session.screenScaleMode === "1:1");
+}
+
+function setScreenScaleMode(session, mode) {
+  session.screenScaleMode = mode;
+  try {
+    localStorage.setItem(VM_SCREEN_SCALE_KEY, mode);
+  } catch (err) {
+    // no storage: the choice holds for this page only
+  }
+  markScreenScaleMode(session);
+  applyScreenScale(session);
+}
+
+function toggleScreenFullscreen(session) {
+  const el = session.bodyEl;
+  const doc = el.ownerDocument; // this page, or the window the tab was moved into
+  if (doc.fullscreenElement === el) {
+    doc.exitFullscreen();
+  } else if (el.requestFullscreen) {
+    el.requestFullscreen().catch((err) => setSessionStatus(session, `full screen refused: ${err.message}`, "status-bad"));
+  }
+}
+
+function applyScreenScale(session) {
+  const rfb = session.rfb;
+  const canvas = session.screenCanvas;
+  if (!rfb || !canvas || !canvas.width || !canvas.height) return;
+  const view = session.bodyEl.ownerDocument.defaultView || window;
+  const fb = { w: canvas.width, h: canvas.height };
+  const r = session.screenViewport.getBoundingClientRect();
+  if (!r.width || !r.height) return; // tab not laid out (yet) - the size observer calls again once it is
+  const box = { w: r.width, h: r.height };
+  let decision = screenScaleDecision(session.screenScaleMode, fb, box, 1, view.devicePixelRatio);
+  rfb.scaleViewport = decision.shrink; // the setter re-scales right away
+  const shown = parseFloat(canvas.style.width) / fb.w || 1;
+  decision = screenScaleDecision(session.screenScaleMode, fb, box, shown, view.devicePixelRatio);
+  canvas.style.imageRendering = decision.crisp ? "pixelated" : "";
+  session.screenInfoEl.textContent = `${fb.w} × ${fb.h} · ${Math.round(shown * 100)} %`;
+  autoSizeScreenWindow(session);
+}
+
+// A screen in a window of its own gets that window sized to the VM's real resolution once per resolution - after that the
+// user's own resizing wins.
+function autoSizeScreenWindow(session) {
+  const win = session.popout;
+  if (!win || win.closed) return;
+  const size = screenWindowSize(session, win);
+  if (!size) return;
+  const key = `${session.screenCanvas.width}x${session.screenCanvas.height}`;
+  if (session.screenAutoSized === key) return;
+  session.screenAutoSized = key;
+  try {
+    win.resizeTo(size.width + (win.outerWidth - win.innerWidth), size.height + (win.outerHeight - win.innerHeight));
+  } catch (err) {
+    // a browser tab (not a window) cannot be resized - it just keeps its size
+  }
+}
+
+// A still copy of the last picture, shown over the viewport while a dropped connection is re-established - instead of a
+// black panel that redraws from nothing.
+function freezeScreen(session) {
+  const old = session.screenCanvas;
+  if (!old || !old.width || !old.height) return;
+  session.screenViewport.querySelectorAll(".screen-freeze").forEach((el) => el.remove());
+  const layer = document.createElement("div");
+  layer.className = "screen-freeze";
+  const copy = document.createElement("canvas");
+  copy.width = old.width;
+  copy.height = old.height;
+  copy.getContext("2d").drawImage(old, 0, 0);
+  copy.style.width = old.style.width;
+  copy.style.height = old.style.height;
+  copy.style.imageRendering = old.style.imageRendering;
+  layer.appendChild(copy);
+  session.screenViewport.appendChild(layer);
+}
+
+function unfreezeScreen(session) {
+  // a moment after the new connection is up, so its first full picture is drawn before the copy goes away
+  setTimeout(() => {
+    session.screenViewport.querySelectorAll(".screen-freeze").forEach((el) => el.remove());
+  }, 400);
+}
+
 async function openVmScreen(nodeName, opts) {
   const isReconnect = !!(opts && opts.isReconnect);
   const id = sessionIdFor(nodeName, "screen");
@@ -759,18 +950,16 @@ async function openVmScreen(nodeName, opts) {
     session = ensureSessionPanel(id, nodeName, `${nodeName} (screen)`);
     switchToSession(id);
     surfaceSession(session, !session.kind);
-    if (session.kind) return;
+    // already open or opening: just switched to its tab - unless it gave up, then this click retries
+    if (session.kind && session.screenWanted) return;
+    const firstOpen = !session.kind;
     session.kind = "screen";
     session.screenWanted = true;
     session.reconnectAttempts = 0;
+    if (firstOpen) buildScreenFrame(session);
   }
 
   setSessionStatus(session, isReconnect ? "reconnecting…" : "connecting…");
-
-  const screenHost = document.createElement("div");
-  screenHost.className = "session-screen";
-  session.bodyEl.innerHTML = "";
-  session.bodyEl.appendChild(screenHost);
 
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const url = `${proto}//${location.host}/ws/vm-screen/${encodeURIComponent(nodeName)}`;
@@ -784,21 +973,39 @@ async function openVmScreen(nodeName, opts) {
   }
   if (!session.screenWanted) return; // closed while the module was loading
 
+  // the element noVNC draws into; the one of an earlier connection is empty by now (noVNC removes its own on disconnect)
+  session.screenViewport.querySelectorAll(".screen-host").forEach((el) => el.remove());
+  const screenHost = document.createElement("div");
+  screenHost.className = "screen-host";
+  session.screenViewport.prepend(screenHost);
+
   const thisRfb = new RFB(screenHost, url, { wsProtocols: ["binary"] });
   session.rfb = thisRfb;
-  thisRfb.scaleViewport = true;
-  thisRfb.resizeSession = false;
+  thisRfb.scaleViewport = false; // applyScreenScale decides once the desktop size is known
+  thisRfb.resizeSession = false; // ESXi's WebMKS offers no remote resize (no ExtendedDesktopSize, checked live)
   thisRfb.showDotCursor = true;
+  thisRfb.qualityLevel = 9; // best picture where the host uses JPEG at all (ESXi sends mostly lossless rectangles)
+  const adoptCanvas = () => {
+    const canvas = screenHost.querySelector("canvas");
+    if (!canvas || session.screenCanvas === canvas) return;
+    session.screenCanvas = canvas;
+    session.screenWatchCanvas(canvas);
+  };
+  adoptCanvas();
 
   thisRfb.addEventListener("connect", () => {
+    adoptCanvas();
     session.reconnectAttempts = 0;
     setSessionStatus(session, "connected", "status-ok");
+    session.screenRefit();
+    unfreezeScreen(session);
   });
   thisRfb.addEventListener("disconnect", () => {
     // session.rfb !== thisRfb: a newer attempt has already superseded
     // this one - don't double-reconnect or clobber its state.
     if (!session.screenWanted || session.rfb !== thisRfb) return;
 
+    freezeScreen(session);
     session.reconnectAttempts += 1;
     if (session.reconnectAttempts > VM_SCREEN_MAX_CONSECUTIVE_FAILURES) {
       setSessionStatus(session, "screen keeps disconnecting - giving up for now, click Screen to retry", "status-bad");

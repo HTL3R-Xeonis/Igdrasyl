@@ -119,3 +119,73 @@ def test_round_trip_through_real_websocket_upstream(client, app_state, fake_ws_s
         with client.websocket_connect("/ws/vm-screen/VM1") as ws:
             ws.send_bytes(b"RFB 003.008\n")
             assert ws.receive_bytes() == b"RFB 003.008\n"
+
+
+def test_multi_mib_framebuffer_update_passes_without_a_disconnect(
+    client, app_state, fake_ws_server
+):
+    """
+    WebMKS sends a framebuffer update as one WebSocket message - 3 MiB for a 1024x768 desktop in Raw encoding, 8 MiB in
+    full HD. With the `websockets` default limit of 1 MiB the proxy dropped the connection on every such update, the
+    viewer reconnected and redrew everything: the screen looked like it was refreshing instead of updating live.
+    The upstream connection options the proxy really passes are kept here (only the URL is redirected).
+    """
+    frame = bytes(range(256)) * (8 * 2**20 // 256)
+
+    async def _screen(websocket) -> None:
+        await websocket.send(frame)
+        async for message in websocket:
+            await websocket.send(message)
+
+    port = fake_ws_server(_screen)
+
+    vm = MagicMock()
+    vm.runtime.powerState = vim.VirtualMachine.PowerState.poweredOn
+    vm.AcquireTicket.return_value = _make_ticket("10.20.20.202", 443)
+    app_state.esxi_connection.get_vm.return_value = vm
+
+    import websockets
+
+    real_connect = websockets.connect
+
+    async def _redirect_keeping_options(_url, **kwargs):
+        kwargs.pop("ssl", None)  # the fake server speaks plain ws://
+        return await real_connect(f"ws://127.0.0.1:{port}", **kwargs)
+
+    with patch("app.vm_screen.websockets.connect", new=_redirect_keeping_options):
+        with client.websocket_connect("/ws/vm-screen/VM1") as ws:
+            assert ws.receive_bytes() == frame
+            ws.send_bytes(b"still open")
+            assert ws.receive_bytes() == b"still open"
+
+
+def test_upstream_connection_sends_no_keepalive_pings(
+    client, app_state, fake_ws_server
+):
+    """
+    ESXi's WebMKS endpoint closes the connection on the first WebSocket ping (measured live: with the `websockets`
+    default of a ping every 20 s every screen dropped after exactly 20.1 s and reconnected) - so the proxy never pings.
+    """
+    port = fake_ws_server(_echo_ws)
+
+    vm = MagicMock()
+    vm.runtime.powerState = vim.VirtualMachine.PowerState.poweredOn
+    vm.AcquireTicket.return_value = _make_ticket("10.20.20.202", 443)
+    app_state.esxi_connection.get_vm.return_value = vm
+
+    import websockets
+
+    real_connect = websockets.connect
+    options = {}
+
+    async def _record_options(_url, **kwargs):
+        options.update(kwargs)
+        kwargs.pop("ssl", None)
+        return await real_connect(f"ws://127.0.0.1:{port}", **kwargs)
+
+    with patch("app.vm_screen.websockets.connect", new=_record_options):
+        with client.websocket_connect("/ws/vm-screen/VM1") as ws:
+            ws.send_bytes(b"x")
+            assert ws.receive_bytes() == b"x"
+    assert "ping_interval" in options
+    assert options["ping_interval"] is None

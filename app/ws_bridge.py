@@ -17,6 +17,15 @@ from fastapi import WebSocket, WebSocketDisconnect
 from loguru import logger
 from websockets.exceptions import ConnectionClosed
 
+# Largest single message an upstream may send through a bridge. The `websockets` default (1 MiB) is far too small for a VM
+# screen: one framebuffer update of a 1024x768 desktop in Raw encoding is 3 MiB, a full-HD one 8 MiB. Over the limit the
+# client library closes the connection (1009), the viewer reconnects and redraws the whole screen - which looked like the
+# screen "refreshing" instead of updating live. 64 MiB covers a raw 4K frame (33 MiB) with room to spare.
+MAX_MESSAGE_BYTES = 64 * 2**20
+
+# Close codes that mean "the other side hung up normally" - anything else is logged as a warning (see bridge_ws).
+_NORMAL_CLOSE_CODES = (None, 1000, 1001, 1005)
+
 # Swallowed silently when a pump task ends with one of these - they're the
 # expected shape of "the other side hung up", not a real failure worth
 # logging. Mirrors app/tcp_bridge.py's own _EXPECTED_PUMP_EXCEPTIONS.
@@ -74,6 +83,11 @@ async def bridge_ws(
             exc = task.exception()
             if exc is not None and not isinstance(exc, _EXPECTED_PUMP_EXCEPTIONS):
                 logger.debug(f"{label} proxy ended with: {exc!r}")
+        if upstream.close_code not in _NORMAL_CLOSE_CODES:
+            logger.warning(
+                f"{label}: upstream connection closed with code {upstream.close_code} "
+                f"({upstream.close_reason or 'no reason given'})"
+            )
     finally:
         await upstream.close()
         try:

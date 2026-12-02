@@ -36,13 +36,15 @@ on, checked before ever acquiring a ticket.
 
 from __future__ import annotations
 
+import asyncio
 import ssl
+from typing import NamedTuple
 
 import websockets
 from fastapi import APIRouter, WebSocket
 from loguru import logger
 
-from app.ws_bridge import bridge_ws
+from app.ws_bridge import MAX_MESSAGE_BYTES, bridge_ws
 
 router = APIRouter()
 
@@ -54,6 +56,33 @@ _UNVERIFIED_SSL_CONTEXT.check_hostname = False
 _UNVERIFIED_SSL_CONTEXT.verify_mode = ssl.CERT_NONE
 
 _UPSTREAM_CONNECT_TIMEOUT_SECONDS = 10
+
+
+class _Refusal(NamedTuple):
+    code: int
+    reason: str
+
+
+def _acquire_ticket(esxi_connection, node_name: str):
+    """
+    Looks the VM up, checks it is powered on and acquires a WebMKS ticket for it - the blocking vSphere part of
+    vm_screen_proxy, run in a worker thread. Returns the ticket, or a _Refusal saying how to close the browser's socket.
+    """
+    from pyVmomi import vim
+
+    vm = esxi_connection.get_vm(node_name)
+    if vm is None:
+        return _Refusal(1008, f"VM {node_name!r} not found on ESXi")
+    if vm.runtime.powerState != vim.VirtualMachine.PowerState.poweredOn:
+        return _Refusal(
+            1008,
+            f"VM {node_name!r} must be powered on for a screen (status: {vm.runtime.powerState})",
+        )
+    try:
+        return vm.AcquireTicket(ticketType="webmks")
+    except Exception as exc:
+        logger.warning(f"WebMKS ticket acquisition failed for {node_name!r}: {exc!r}")
+        return _Refusal(1011, f"couldn't acquire a WebMKS ticket: {exc}")
 
 
 @router.websocket("/ws/vm-screen/{node_name}")
@@ -77,31 +106,15 @@ async def vm_screen_proxy(websocket: WebSocket, node_name: str) -> None:
         await websocket.close(code=1008, reason=f"no ESXi VM node named {node_name!r}")
         return
 
-    vm = app.state.esxi_connection.get_vm(node_name)
-    if vm is None:
-        await websocket.close(code=1008, reason=f"VM {node_name!r} not found on ESXi")
+    # vSphere calls block (a round trip to the host each) - in a worker thread, so a reconnecting screen never stalls
+    # the other open consoles and screens, which all share this event loop.
+    outcome = await asyncio.to_thread(
+        _acquire_ticket, app.state.esxi_connection, node_name
+    )
+    if isinstance(outcome, _Refusal):
+        await websocket.close(code=outcome.code, reason=outcome.reason)
         return
-
-    from pyVmomi import vim
-
-    if vm.runtime.powerState != vim.VirtualMachine.PowerState.poweredOn:
-        await websocket.close(
-            code=1008,
-            reason=(
-                f"VM {node_name!r} must be powered on for a screen "
-                f"(status: {vm.runtime.powerState})"
-            ),
-        )
-        return
-
-    try:
-        ticket = vm.AcquireTicket(ticketType="webmks")
-    except Exception as exc:
-        logger.warning(f"WebMKS ticket acquisition failed for {node_name!r}: {exc!r}")
-        await websocket.close(
-            code=1011, reason=f"couldn't acquire a WebMKS ticket: {exc}"
-        )
-        return
+    ticket = outcome
 
     from src.settings import Settings
 
@@ -119,6 +132,12 @@ async def vm_screen_proxy(websocket: WebSocket, node_name: str) -> None:
             subprotocols=["binary"],
             ssl=_UNVERIFIED_SSL_CONTEXT,
             open_timeout=_UPSTREAM_CONNECT_TIMEOUT_SECONDS,
+            max_size=MAX_MESSAGE_BYTES,
+            # No keepalive pings: ESXi's WebMKS endpoint closes the connection (code 1000) on the first WebSocket ping
+            # (measured live 2026-12-02: with the library's default 20 s interval every screen dropped after exactly
+            # 20.1 s, reconnected and redrew - the "refreshing" screen; with a 5 s interval after 5.0 s; without pings
+            # it stays). A dead upstream still ends the bridge through TCP itself.
+            ping_interval=None,
         )
     except Exception as exc:
         logger.warning(f"couldn't reach WebMKS console for {node_name!r}: {exc!r}")

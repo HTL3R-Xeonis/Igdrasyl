@@ -173,7 +173,7 @@ def ws_echo_server():
     def run():
         async def main():
             server = await websockets.serve(
-                echo, "127.0.0.1", 0, subprotocols=["binary"]
+                echo, "127.0.0.1", 0, subprotocols=["binary"], max_size=None
             )
             state["server"] = server
             state["port"] = server.sockets[0].getsockname()[1]
@@ -208,6 +208,24 @@ def test_websocket_proxy_bridges_frame_types_subprotocol_and_session_cookie(
         websocket.send_text("ping")
         assert websocket.receive_text() == "ping"
     assert cookies == ["xeonis_session=test"]
+
+
+def test_websocket_proxy_passes_a_multi_mib_message(ws_echo_server):
+    """
+    A VM screen's framebuffer update is one multi-MiB message; the `websockets` default limit (1 MiB) on the gateway's
+    hop to the backend closed the connection on every such update and made the screen reconnect and redraw.
+    """
+    port, _ = ws_echo_server
+    app = FastAPI()
+    app.mount("/", make_proxy_app(lambda scope: ("127.0.0.1", port)))
+    client = TestClient(app)
+    # 8 MiB, a full-HD frame in Raw encoding
+    frame = bytes(range(256)) * (8 * 2**20 // 256)
+    with client.websocket_connect("/ws", subprotocols=["binary"]) as websocket:
+        websocket.send_bytes(frame)
+        assert websocket.receive_bytes() == frame
+        websocket.send_bytes(b"still open")
+        assert websocket.receive_bytes() == b"still open"
 
 
 def test_websocket_proxy_closes_when_no_target():

@@ -95,7 +95,17 @@ reason until it is reachable, and the app connects by itself afterwards (10 s be
   hit a dead end on this project's infrastructure, see
   `app/vm_screen.py`'s own docstring), whose transport already carries
   raw RFB/VNC protocol bytes, bridged the same way (`app/vm_screen.py`),
-  rendered in the browser with open-source `noVNC`.
+  rendered in the browser with open-source `noVNC`. The proxy sends ESXi **no WebSocket pings**: WebMKS closes the
+  connection on the first ping (measured 2026-12-02 - with the library default of one ping every 20 s every screen
+  dropped after exactly 20.1 s and reconnected, which looked like the screen refreshing instead of updating live).
+  Both WebSocket hops (gateway to backend, backend to ESXi) accept messages up to 64 MiB instead of the library's 1 MiB.
+  A screen tab has its own toolbar: the desktop size and the zoom actually shown, **Fit** (shrinks a desktop larger than
+  the panel, shows a smaller one at its real size - never enlarged, which only blurs), **1:1** (real pixels, scrolls;
+  the choice is remembered in the browser), **Ctrl+Alt+Del** and **Full screen**. A screen moved into a window of its own
+  opens at, and is resized once to, the VM's real resolution (capped to the monitor). While a dropped connection is
+  re-established the last picture stays on screen. ESXi offers no remote resize of the guest resolution (no
+  ExtendedDesktopSize, checked live) and sends mostly lossless rectangles, so a blurry picture is always browser
+  scaling - the zoom in the toolbar says how much.
 - Config push: a second YAML file (raw CLI commands per device, not a
   structured schema - a uniform "send this verbatim" transport works
   across the whole heterogeneous device mix without a per-vendor

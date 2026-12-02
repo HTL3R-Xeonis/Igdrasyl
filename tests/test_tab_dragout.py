@@ -147,7 +147,7 @@ def test_a_pop_out_is_a_window_unless_a_browser_tab_is_asked_for():
 
 def test_shift_chooses_the_tab_for_both_ways_to_pop_out():
     assert "popOutSession(id, e.screenX, e.screenY, e.shiftKey)" in APP_JS
-    assert 'openPopOut(evt.shiftKey, "width=900,height=650")' in APP_JS
+    assert "openPopOut(evt.shiftKey, `width=${width},height=${height}`)" in APP_JS
     html = (
         Path(__file__).resolve().parent.parent / "app" / "static" / "index.html"
     ).read_text(encoding="utf-8")

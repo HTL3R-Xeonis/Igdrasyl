@@ -714,16 +714,46 @@
   }
   .session-panel-body { flex: 1; display: flex; flex-direction: column; min-height: 0; }
   .session-terminal { flex: 1; padding: 8px; min-height: 0; }
-  .session-screen {
-    flex: 1;
+  /* VM screen: a toolbar, then the viewport. The viewport holds noVNC's own element (.screen-host, sized by it - noVNC
+     scales and centres the canvas itself, so no CSS here may resize the canvas) and, while a dropped connection is
+     re-established, a still copy of the last picture on top (.screen-freeze). */
+  .screen-toolbar {
+    flex-shrink: 0;
     display: flex;
-    min-height: 0;
-    background: #000;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px 4px 10px;
+    background: var(--panel-2);
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+  }
+  .screen-info { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+  .screen-buttons { display: flex; gap: 4px; flex-shrink: 0; }
+  .screen-btn {
+    background: none;
+    color: var(--dim);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .screen-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .screen-btn.active { color: var(--text); border-color: var(--accent); background: var(--panel); }
+  .session-screen { flex: 1; position: relative; min-height: 0; background: #000; overflow: hidden; }
+  .screen-host { position: absolute; inset: 0; }
+  .screen-freeze {
+    position: absolute;
+    inset: 0;
+    display: flex;
     align-items: center;
     justify-content: center;
-    overflow: auto;
+    background: #000;
+    pointer-events: none;
+    opacity: 0.75;
   }
-  .session-screen canvas { max-width: 100%; max-height: 100%; }
+  .session-panel-body:fullscreen { width: 100vw; height: 100vh; background: #000; }
   #push-area { width: var(--right-panel-width, 360px); flex-shrink: 0; display: flex; flex-direction: column; min-width: 0; padding: 16px; overflow-y: auto; }
   #push-area textarea {
     width: 100%;

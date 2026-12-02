@@ -835,7 +835,12 @@ popOutButton.addEventListener("click", (evt) => {
     win.close();
     return;
   }
-  const win = openPopOut(evt.shiftKey, "width=900,height=650");
+  // the active VM screen at its real size when that is known and larger than the default (see screenWindowSize)
+  const active = sessions.get(activeSessionId);
+  const screenSize = active && active.kind === "screen" ? screenWindowSize(active) : null;
+  const width = Math.max(900, screenSize ? screenSize.width : 0);
+  const height = Math.max(650, screenSize ? screenSize.height + 34 : 0); // + the tab row
+  const win = openPopOut(evt.shiftKey, `width=${width},height=${height}`);
   if (!win) {
     showAlert("Couldn't open a new window or tab - check your browser's popup blocker.");
     return;

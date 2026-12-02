@@ -34,7 +34,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocket
 
 from app import error_pages
-from app.ws_bridge import bridge_ws
+from app.ws_bridge import MAX_MESSAGE_BYTES, bridge_ws
 
 Target = tuple[str, int]
 # None means "no backend to send this to right now" - the caller decides what that means (pick a
@@ -251,6 +251,10 @@ async def _proxy_websocket(scope, receive, send, target: Target) -> None:
             f"ws://{host}:{port}{path}",
             subprotocols=subprotocols,
             additional_headers={"Cookie": cookie} if cookie else None,
+            # a VM screen sends multi-MiB framebuffer updates (see ws_bridge.MAX_MESSAGE_BYTES); no deflate on this
+            # local hop - the backend would compress every frame only for this gateway to unpack it again
+            max_size=MAX_MESSAGE_BYTES,
+            compression=None,
         )
     except Exception as exc:
         # Any upstream failure (refused, wrong subprotocol, DNS, ...) must become a clean close,

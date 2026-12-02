@@ -100,6 +100,7 @@ function closeSession(id) {
   session.screenWanted = false;
   if (session.ws) session.ws.close();
   if (session.rfb) session.rfb.disconnect();
+  if (session.screenCleanup) session.screenCleanup();
   const popout = session.popout;
   session.tabEl.remove();
   session.panelEl.remove();
@@ -249,8 +250,10 @@ function popOutSession(id, screenX, screenY, asTab = false) {
     session.popout.focus();
     return;
   }
-  const width = 900;
-  const height = 650;
+  // a VM screen whose resolution is known opens at its real size (see screenWindowSize), anything else at a default size
+  const screenSize = session.kind === "screen" ? screenWindowSize(session) : null;
+  const width = screenSize ? screenSize.width : 900;
+  const height = screenSize ? screenSize.height : 650;
   const win = openPopOut(
     asTab,
     `popup=yes,width=${width},height=${height},left=${Math.max(0, Math.round((screenX || 0) - width / 2))},top=${Math.max(0, Math.round((screenY || 0) - 20))}`,
