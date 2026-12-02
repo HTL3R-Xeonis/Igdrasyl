@@ -381,3 +381,62 @@ def test_the_gateway_serves_the_section_navigation_itself(gateway_client):
     # Without it the admin page shows no section while no host backend answers (the file used to come only from a backend).
     response = gateway_client.get("/admin-nav.js")
     assert response.status_code == 200 and "ap-nav" in response.text
+
+
+def _static(name):
+    from pathlib import Path
+
+    return (Path(__file__).resolve().parent.parent / "app" / "static" / name).read_text(
+        encoding="utf-8"
+    )
+
+
+def test_the_images_menu_entry_is_hidden_until_a_build_machine_is_set_up():
+    # only of use to whoever maintains the appliance images: without TOPOLOGYOPERATOR_IMAGE_BUILD_STATUS_URL it is not offered
+    assert '<a href="#images" data-panel="images" hidden>Images</a>' in _static(
+        "admin.html"
+    )
+    js = _static("admin-images.js")
+    assert "showImagesSection(view.configured !== false);" in js
+    nav = _static("admin-nav.js")
+    assert "links.filter((link) => !link.hidden)" in nav
+    assert "window.showAdminSection = show;" in nav
+
+
+def test_the_overview_says_whether_a_build_machine_is_set_up(monkeypatch):
+    from app import image_build_status
+
+    monkeypatch.delenv(image_build_status.ENV_URL, raising=False)
+    assert image_build_status.overview()["configured"] is False
+
+
+def test_paused_is_said_once():
+    import json
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if shutil.which("node") is None:
+        pytest.skip("node is not installed")
+    js = _static("admin-images.js")
+    block = js[js.index("function imagesState(") : js.index("function imagesHeadline(")]
+    view = {
+        "state": "paused",
+        "message": "Builds are paused.",
+        "worker": "183-debian-ginn-imagebuild",
+    }
+    out = subprocess.run(
+        [
+            "node",
+            "-e",
+            f"{block}\nconsole.log(JSON.stringify(imagesState({json.dumps(view)})));",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    shown = f"{view['message']} {json.loads(out.stdout)}"
+    assert shown.count("paused") == 1
+    assert "183-debian-ginn-imagebuild" in shown

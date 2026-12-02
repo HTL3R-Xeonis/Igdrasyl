@@ -30,7 +30,8 @@ function imagesState(view) {
     const run = view.active || {};
     return `A build is running${run.release ? ` for ${run.release}` : ""}${run.phase ? ` (${run.phase})` : ""}.${worker}`;
   }
-  if (view.state === "paused") return `Builds are paused.${worker}`;
+  // the build machine's own summary often says so already ("Builds are paused.") - not twice
+  if (view.state === "paused") return /paused/i.test(view.message || "") ? worker.trim() : `Builds are paused.${worker}`;
   return `No build is running.${worker}`;
 }
 
@@ -56,7 +57,17 @@ function renderImageRows(builds) {
   }
 }
 
+// The Images section only exists in the menu where a build machine is set up (TOPOLOGYOPERATOR_IMAGE_BUILD_STATUS_URL): it is
+// of use only to whoever maintains the appliance images, nothing else in the app depends on it.
+function showImagesSection(configured) {
+  const link = document.querySelector('#ap-nav a[data-panel="images"]');
+  if (!link || link.hidden === !configured) return;
+  link.hidden = !configured;
+  if (window.showAdminSection) window.showAdminSection();
+}
+
 function renderImageBuilds(view) {
+  showImagesSection(view.configured !== false);
   const unavailable = imagesEl("ap-images-unavailable");
   const card = imagesEl("ap-images-card");
   if (!view.configured || !view.reachable) {

@@ -764,7 +764,9 @@ no Docker socket or root.
 ## Images (the automated image build)
 
 The admin panel has a section **Images**: a read-only health row for the automated build of the appliance images (the build
-machine of the Ginnungagap-Appliance repository, `image/build/`). It shows the last build with its age and result (a coloured dot:
+machine of the Ginnungagap-Appliance repository, `image/build/`). It is only in the menu where a build machine is set up
+(`TOPOLOGYOPERATOR_IMAGE_BUILD_STATUS_URL`, see below) - it is of use only to whoever maintains the appliance images, nothing else
+in the app depends on it (hidden on the testbox since 2026-12-02, user decision). It shows the last build with its age and result (a coloured dot:
 green published, red failed, blocked or interrupted, amber while a build runs or builds are paused, grey when nothing has run yet),
 whether a build is running or paused, and a table of the last 20 builds (version, result, when it ended, checks passed, short
 reason). All explanatory text is behind the "i" icon. It changes nothing on the build machine and sends no alarm. The decision to
