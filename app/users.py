@@ -193,12 +193,28 @@ def _validate_allowed_hosts(value: Any) -> str | list[str]:
     return deduplicated
 
 
+# Per-account settings of the web page, stored with the account so they hold on every device. A missing key is the
+# default. disruption_warnings: ask before an action that briefly interrupts running ESXi-bridged connections
+# (add node/link/interface, an import that deletes nothing) - actions that delete something always ask.
+PREFERENCE_DEFAULTS: dict[str, bool] = {"disruption_warnings": True}
+
+
+def _preferences(entry: dict[str, Any]) -> dict[str, bool]:
+    stored = entry.get("preferences")
+    stored = stored if isinstance(stored, dict) else {}
+    return {
+        key: stored[key] if isinstance(stored.get(key), bool) else default
+        for key, default in PREFERENCE_DEFAULTS.items()
+    }
+
+
 def _public(username: str, entry: dict[str, Any]) -> dict[str, Any]:
     return {
         "username": username,
         "role": entry["role"],
         "created_at": entry.get("created_at"),
         "allowed_hosts": entry["allowed_hosts"],
+        "preferences": _preferences(entry),
     }
 
 
@@ -350,6 +366,28 @@ def set_role(username: str, role: str) -> dict[str, Any]:
         users[username]["role"] = role
         _write(users)
         return _public(username, users[username])
+
+
+def set_preferences(username: str, changes: dict[str, Any]) -> dict[str, bool]:
+    """
+    Changes some of an account's preferences (see PREFERENCE_DEFAULTS); the others stay. Returns all of them afterwards.
+    :raises ValueError: an unknown key. :raises TypeError: a value that is not true/false.
+    :raises FileNotFoundError: no such user.
+    """
+    unknown = sorted(set(changes) - set(PREFERENCE_DEFAULTS))
+    if unknown:
+        raise ValueError(f"Unknown preference(s): {', '.join(unknown)}")
+    for key, value in changes.items():
+        if not isinstance(value, bool):
+            raise TypeError(f"Preference {key!r} must be true or false")
+    with _LOCK:
+        users = _read()
+        if username not in users:
+            raise FileNotFoundError(f"No user named {username!r}")
+        entry = users[username]
+        entry["preferences"] = {**_preferences(entry), **changes}
+        _write(users)
+        return _preferences(entry)
 
 
 def set_password(username: str, password: str) -> None:

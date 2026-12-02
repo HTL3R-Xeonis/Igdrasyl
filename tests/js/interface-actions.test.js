@@ -48,6 +48,7 @@ function load(overrides = {}) {
     fetch: async (url, options) => { log.requests.push([url, options]); return { ok: true, status: 202, json: async () => ({ job_id: "j1" }) }; },
     responseReason: async (resp) => `HTTP ${resp.status}`,
     isUplinkImage: () => false,
+    DISRUPTION_NOTE: "Running ESXi connections drop for a moment.",
     apiPath: (path) => path,
     ensureTemplatesLoaded: async () => ({ esxi: ["debian"], gns3_port_specs: {} }),
     computeGns3PortNames: () => [],
@@ -167,7 +168,7 @@ test("adding proposes the next free eth<N>, confirms and follows the job", async
   assert.equal(world.log.prompts[0][1].defaultValue, "eth2");
   assert.equal(world.log.prompts[0][1].placeholder, undefined); // no example placeholders in inputs
   assert.equal(world.log.confirms.length, 1);
-  assert.match(world.log.confirms[0][1], /Add the interface "eth2" to "PC6"/);
+  assert.match(world.log.confirms[0][1], /Add interface "eth2" to "PC6"\?\n\nRunning ESXi connections drop for a moment\./);
   const [url, options] = world.log.requests[0];
   assert.equal(url, "/nodes/PC6/interfaces");
   assert.equal(options.method, "POST");
@@ -255,7 +256,7 @@ test("removing lists only interfaces without a link, always asks and follows the
   assert.deepEqual(opts.anchor, { x: 5, y: 6 });
   assert.equal(world.log.confirms[0][0], "confirm"); // not skippable with the disruption setting
   assert.equal(world.log.confirms[0][2].danger, true);
-  assert.match(world.log.confirms[0][1], /Remove the interface "eth2" from "PC6"/);
+  assert.match(world.log.confirms[0][1], /Remove interface "eth2" from "PC6"\? Its adapter is taken out of the VM\./);
   const [url, options2] = world.log.requests[0];
   assert.equal(url, "/nodes/PC6/interfaces/eth2?background=true");
   assert.equal(options2.method, "DELETE");

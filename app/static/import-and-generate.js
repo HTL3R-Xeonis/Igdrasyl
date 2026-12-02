@@ -162,26 +162,13 @@ document.getElementById("import-project-input").addEventListener("change", async
   if (!file) return;
 
   const importWarning = incrementalDeploy
-    ? `This deploys the bundle's topology live, incrementally - it ` +
-      `creates whatever's missing and reuses anything already running ` +
-      `with a matching name, but never removes anything. This briefly ` +
-      `disrupts every already-running ESXi-bridged Cloud connection, ` +
-      `same as adding a node/link, and may take a while.`
-    : `This deploys the bundle's topology live as a FULL, ` +
-      `non-incremental deploy (the server's incremental_deploy setting ` +
-      `is off) - it resets the ESXi vSwitch and redeploys every device ` +
-      `from scratch, even ones that already exist by name. Anything ` +
-      `currently running that isn't in this bundle may be deleted. ` +
-      `This is more disruptive than a normal import and may take a ` +
-      `while.`;
+    ? `Adds what is missing, keeps what runs, removes nothing. ${DISRUPTION_NOTE}`
+    : `Full deploy: the ESXi vSwitch is reset and every device is redeployed. ${DISRUPTION_NOTE}`;
   // Whether this push happens automatically is the bundle's own choice
   // (manifest.json's auto_config_push, set when it was built), not
   // something visible here before upload - the note stays generic
   // rather than claiming either way.
-  const autoPushNote = ` If this project file has auto_config_push ` +
-    `enabled, its device configs also get pushed automatically right ` +
-    `after the deploy succeeds - you'll see the results in the Config ` +
-    `Push panel afterward either way.`;
+  const autoPushNote = ` A bundle with auto_config_push also pushes its device configs afterwards.`;
   // On a host that deploys everything anew the import deletes what the bundle does not contain: name those devices,
   // and ask even when the disruption warnings are switched off - this one cannot be undone.
   let removed = [];
@@ -202,9 +189,8 @@ document.getElementById("import-project-input").addEventListener("change", async
   const importMessage = `Import "${file.name}"?\n\n${importWarning}${autoPushNote}${previewNote}`;
   const confirmed = removed.length
     ? await showConfirm(
-      `Import "${file.name}"?\n\nThis host deploys everything anew (full deploy: the ESXi vSwitch is reset and every ` +
-      `device is redeployed from scratch, which may take a while). These devices of the current project are not in ` +
-      `the bundle and will be DELETED, together with their VMs: ${removed.join(", ")}.\n\n${autoPushNote.trim()}`,
+      `Import "${file.name}"? Full deploy - these devices are not in the bundle and will be DELETED with their VMs:\n\n` +
+      `${removed.join(", ")}\n\n${autoPushNote.trim()}`,
       { title: "Import project - deletes devices", confirmLabel: "Delete and import", danger: true })
     : await confirmDisruption(importMessage, { title: "Import project", confirmLabel: "Import" });
   if (!confirmed) {

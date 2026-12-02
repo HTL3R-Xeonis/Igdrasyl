@@ -94,7 +94,76 @@ def test_login_success_and_failure_are_audited(tmp_path, monkeypatch):
 def test_me_reports_the_logged_in_user(client):
     resp = client.get("/me")
     assert resp.status_code == 200
-    assert resp.json() == {"username": "test-admin", "role": "admin"}
+    assert resp.json() == {
+        "username": "test-admin",
+        "role": "admin",
+        "preferences": {"disruption_warnings": True},
+    }
+
+
+def test_a_user_switches_the_disruption_warnings_off_for_their_own_account(user_client):
+    resp = user_client.put("/me/preferences", json={"disruption_warnings": False})
+    assert resp.status_code == 200
+    assert resp.json() == {"disruption_warnings": False}
+    assert user_client.get("/me").json()["preferences"] == {
+        "disruption_warnings": False
+    }
+    # stored with the account: an admin sees it too
+    from app import users
+
+    assert users.get_user("test-user")["preferences"] == {"disruption_warnings": False}
+
+
+def test_own_preferences_refuse_unknown_keys_and_non_boolean_values(user_client):
+    assert (
+        user_client.put("/me/preferences", json={"colour": "blue"}).status_code == 422
+    )
+    assert (
+        user_client.put(
+            "/me/preferences", json={"disruption_warnings": "no"}
+        ).status_code
+        == 422
+    )
+
+
+def test_an_admin_switches_the_disruption_warnings_of_another_account(
+    client, gateway_client
+):
+    from app import audit_log, users
+
+    for admin_client in (client, gateway_client):
+        resp = admin_client.put(
+            "/admin/users/test-user/preferences", json={"disruption_warnings": False}
+        )
+        assert resp.status_code == 200, resp.text
+        assert (
+            users.get_user("test-user")["preferences"]["disruption_warnings"] is False
+        )
+        admin_client.put(
+            "/admin/users/test-user/preferences", json={"disruption_warnings": True}
+        )
+    listed = {u["username"]: u for u in client.get("/admin/users").json()}
+    assert listed["test-user"]["preferences"] == {"disruption_warnings": True}
+    assert "user_preferences_changed" in [e["event"] for e in audit_log.recent()]
+
+
+def test_only_an_admin_changes_another_accounts_preferences(
+    user_client, gateway_user_client
+):
+    for other in (user_client, gateway_user_client):
+        assert (
+            other.put(
+                "/admin/users/test-admin/preferences",
+                json={"disruption_warnings": False},
+            ).status_code
+            == 403
+        )
+    assert (
+        user_client.put(
+            "/admin/users/nobody/preferences", json={"disruption_warnings": False}
+        ).status_code
+        == 403
+    )
 
 
 def test_logout_clears_the_cookie(tmp_path, monkeypatch):

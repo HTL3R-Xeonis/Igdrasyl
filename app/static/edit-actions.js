@@ -715,8 +715,7 @@ async function handleLinkModeClick(name, anchor) {
   const if2 = await promptForInterface(node2, anchor);
   if (!if2) { exitLinkMode(); return; }
   if (!await confirmDisruption(
-    `Connect ${node1}:${if1} <-> ${node2}:${if2}?\n\nThis briefly disrupts every ` +
-    `already-running ESXi-bridged Cloud connection, even for just this one link.`,
+    `Connect ${node1}:${if1} \u2194 ${node2}:${if2}?\n\n${DISRUPTION_NOTE}`,
     { title: "Add link", confirmLabel: "Connect" }
   )) {
     exitLinkMode();
@@ -859,9 +858,7 @@ async function addInterfaceToNode(name) {
     return;
   }
   if (!await confirmDisruption(
-    `Add the interface "${interfaceName}" to "${name}"?\n\nThe VM gets a new network adapter that no link uses yet. ` +
-    `This briefly disrupts every already-running ESXi-bridged Cloud connection, even for just this one adapter, ` +
-    `and may take a while.`,
+    `Add interface "${interfaceName}" to "${name}"?\n\n${DISRUPTION_NOTE}`,
     { title: "Add interface", confirmLabel: "Add" }
   )) return;
   await changeInterface("add_interface", name, interfaceName);
@@ -882,8 +879,7 @@ async function removeInterfaceFromNode(name, anchor) {
   if (!chosen) return;
   // always asked, whatever the disruption setting says: the adapter and whatever the guest configured on it are gone
   if (!await showConfirm(
-    `Remove the interface "${chosen}" from "${name}"?\n\nThe network adapter is taken out of the VM, also while it runs. ` +
-    `This briefly disrupts every already-running ESXi-bridged Cloud connection and may take a while.`,
+    `Remove interface "${chosen}" from "${name}"? Its adapter is taken out of the VM.\n\n${DISRUPTION_NOTE}`,
     { title: "Remove interface", confirmLabel: "Remove", danger: true }
   )) return;
   await changeInterface("remove_interface", name, chosen);

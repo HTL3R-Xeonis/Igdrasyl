@@ -277,7 +277,7 @@ document.getElementById("staging-dialog-review").addEventListener("click", async
     return;
   }
   const ok = await withStagingDialogSuspended(() => showConfirm(
-    `This will be deployed live, one change at a time (each one briefly disrupts already-running ESXi-bridged connections):\n\n${lines.join("\n")}`,
+    `Apply live, one change at a time?\n\n${lines.join("\n")}\n\n${DISRUPTION_NOTE}`,
     { title: "Review & Apply", confirmLabel: "Apply", danger: true }
   ));
   if (!ok) return;

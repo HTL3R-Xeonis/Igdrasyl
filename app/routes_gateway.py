@@ -66,6 +66,7 @@ from app import (
 )
 from app.auth import SESSION_COOKIE, current_user, require_admin, verify_account
 from app.routes import auth as auth_routes
+from app.routes.auth import PreferencesRequest
 from app.routes.common import settings_call
 from app.routes.models import ConnectionSettingsUpdate
 from app.version import __version__
@@ -252,7 +253,7 @@ def _pick_backend_page(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ginnungagap - Choose a server</title>
 <link rel="icon" type="image/svg+xml" href="/ginnungagap-mark.svg">
-<link rel="stylesheet" href="/styles.css?v=ginnungagap-82">
+<link rel="stylesheet" href="/styles.css?v=ginnungagap-83">
 <style>
   body {{ display: block; padding: 0 16px; }}
   main.backend-picker {{ display: block; width: 100%; max-width: 640px; margin: 0 auto; padding: 56px 0 40px; }}
@@ -493,6 +494,22 @@ def register(app: FastAPI) -> None:
         except (ValueError, FileNotFoundError) as exc:
             raise _user_error(exc) from exc
         audit_log.record("user_allowed_hosts_changed", _admin[0], username)
+        return updated
+
+    @app.put("/admin/users/{username}/preferences")
+    def set_user_preferences(
+        username: str, body: PreferencesRequest, _admin: AdminUser
+    ) -> dict[str, bool]:
+        """An admin changes another account's page settings, e.g. switches its disruption warnings off."""
+        try:
+            updated = users.set_preferences(
+                username, body.model_dump(exclude_none=True)
+            )
+        except (ValueError, TypeError, FileNotFoundError) as exc:
+            raise _user_error(exc) from exc
+        audit_log.record(
+            "user_preferences_changed", _admin[0], f"{username}: {updated}"
+        )
         return updated
 
     # --- AI configuration (app/ai_snippets.py) ---------------------------

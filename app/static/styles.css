@@ -931,7 +931,8 @@
     resize: vertical;
     box-sizing: border-box;
   }
-  #modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .modal-opt-out { display: flex; align-items: center; gap: 6px; margin: 4px 0 12px; font-size: 12px; color: var(--dim); cursor: pointer; }
+#modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
   /* Live in-browser packet view for a running capture (see app/capture.py -
      GET .../capture/stream) - decodes the raw pcap stream client-side into
      a Wireshark-style table instead of only handing the user a copyable
@@ -1902,7 +1903,8 @@ input:focus, select:focus, textarea:focus {
   width: min(640px, 92vw);
   max-height: 85vh;
   padding: 20px;
-  overflow: hidden;
+  /* the lists shrink first (below); on a window too low even for that, the dialog itself scrolls - never cut off */
+  overflow-y: auto;
 }
 /* Scoped to [open], not just #staging-dialog: an ID selector beats the UA stylesheet's own
    dialog:not([open]) { display: none }, so an unscoped `display: flex` here would make a
@@ -1911,10 +1913,11 @@ input:focus, select:focus, textarea:focus {
 #staging-dialog h4 { margin: 14px 0 6px; flex-shrink: 0; }
 #staging-nodes-list, #staging-links-list {
   max-height: 180px;
+  min-height: 72px; /* about two rows: the lists give up height before the buttons below leave the dialog */
   overflow-y: auto;
   margin: 0 0 10px;
   padding-left: 20px;
-  flex-shrink: 0;
+  flex: 0 1 auto;
 }
 #staging-nodes-list li, #staging-links-list li {
   display: flex;

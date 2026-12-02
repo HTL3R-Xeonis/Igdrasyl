@@ -19,11 +19,12 @@ import asyncio
 import threading
 import time
 from html import escape
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, Form, Query, Request
+from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from pydantic import BaseModel, ConfigDict, StrictBool
 from starlette.concurrency import run_in_threadpool
 
 from app import audit_log, users
@@ -110,7 +111,7 @@ def _login_page(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ginnungagap - Sign in</title>
 <link rel="icon" type="image/svg+xml" href="/ginnungagap-mark.svg">
-<link rel="stylesheet" href="/styles.css?v=ginnungagap-82">
+<link rel="stylesheet" href="/styles.css?v=ginnungagap-83">
 <style>
   html, body {{ height: 100%; }}
   body {{
@@ -119,7 +120,7 @@ def _login_page(
   }}
   body::before {{
     content: ""; position: fixed; inset: -20px;
-    background: url("/login-bg.jpg?v=ginnungagap-82") center center / cover no-repeat;
+    background: url("/login-bg.jpg?v=ginnungagap-83") center center / cover no-repeat;
     filter: blur(3px) brightness(0.62) saturate(1.1);
     transform: scale(1.05);
     z-index: -2;
@@ -205,6 +206,15 @@ def _login_page(
 </html>"""
 
 
+class PreferencesRequest(BaseModel):
+    """The page settings an account may change for itself (see users.PREFERENCE_DEFAULTS); omitted ones stay."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # strict: true/false only (lax pydantic would read "no" or 0 as false)
+    disruption_warnings: StrictBool | None = None
+
+
 def register(app: FastAPI, *, logout_cookies: tuple[str, ...] = ()) -> None:
     """Registers /login (GET+POST), /logout and /me onto the given app."""
 
@@ -263,6 +273,23 @@ def register(app: FastAPI, *, logout_cookies: tuple[str, ...] = ()) -> None:
         return response
 
     @app.get("/me")
-    def me(user: Annotated[tuple[str, str], Depends(current_user)]) -> dict[str, str]:
+    def me(user: Annotated[tuple[str, str], Depends(current_user)]) -> dict[str, Any]:
         username, role = user
-        return {"username": username, "role": role}
+        record = users.get_user(username)
+        preferences = (
+            record["preferences"] if record else dict(users.PREFERENCE_DEFAULTS)
+        )
+        return {"username": username, "role": role, "preferences": preferences}
+
+    @app.put("/me/preferences")
+    def set_my_preferences(
+        body: PreferencesRequest,
+        user: Annotated[tuple[str, str], Depends(current_user)],
+    ) -> dict[str, bool]:
+        """The signed-in user's own page settings (e.g. the disruption warnings), stored with the account."""
+        try:
+            return users.set_preferences(user[0], body.model_dump(exclude_none=True))
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(400, str(exc)) from exc

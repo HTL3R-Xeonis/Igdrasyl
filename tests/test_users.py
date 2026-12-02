@@ -366,3 +366,33 @@ def test_an_unknown_username_costs_one_full_password_check_like_a_wrong_password
     assert users.authenticate("alice", "wrong") is None
     assert len(checked) == 2
     assert checked[0] == checked[1]  # same number of rounds for both
+
+
+def test_preferences_default_to_warnings_on_and_change_one_key_at_a_time():
+    users.create_user("alice", "correct-horse", "user")
+    assert users.get_user("alice")["preferences"] == {"disruption_warnings": True}
+    assert users.set_preferences("alice", {"disruption_warnings": False}) == {
+        "disruption_warnings": False
+    }
+    assert users.get_user("alice")["preferences"] == {"disruption_warnings": False}
+    assert users.set_preferences("alice", {}) == {
+        "disruption_warnings": False
+    }  # nothing given, nothing changed
+
+
+def test_preferences_refuse_unknown_keys_wrong_types_and_unknown_users():
+    users.create_user("alice", "correct-horse", "user")
+    with pytest.raises(ValueError, match="Unknown preference"):
+        users.set_preferences("alice", {"colour": True})
+    with pytest.raises(TypeError, match="true or false"):
+        users.set_preferences("alice", {"disruption_warnings": "no"})
+    with pytest.raises(FileNotFoundError):
+        users.set_preferences("nobody", {"disruption_warnings": False})
+
+
+def test_a_broken_stored_preference_falls_back_to_the_default():
+    users.create_user("alice", "correct-horse", "user")
+    data = users._read()
+    data["alice"]["preferences"] = {"disruption_warnings": "maybe", "old_key": 1}
+    users._write(data)
+    assert users.get_user("alice")["preferences"] == {"disruption_warnings": True}

@@ -390,6 +390,18 @@ function openModal(config) {
       fieldWrap.appendChild(attachmentFields);
     }
 
+    // A confirm dialog may offer to stop asking (config.optOutLabel); ticked and confirmed, config.onOptOut() runs.
+    let optOutRow;
+    let optOutBox;
+    if (isConfirm && config.optOutLabel) {
+      optOutRow = document.createElement("label");
+      optOutRow.className = "modal-opt-out";
+      optOutBox = document.createElement("input");
+      optOutBox.type = "checkbox";
+      optOutRow.append(optOutBox, ` ${config.optOutLabel}`);
+      document.getElementById("modal-actions").before(optOutRow);
+    }
+
     titleEl.textContent = config.title || "";
     messageEl.textContent = config.message || "";
     messageEl.hidden = !config.message;
@@ -419,11 +431,15 @@ function openModal(config) {
       cancelBtn.onclick = null;
       overlay.onclick = null;
       attachmentFields?.remove();
+      optOutRow?.remove();
       resolve(result);
     }
     function doConfirm() {
       if (isAlert) return finish(undefined);
-      if (isConfirm) return finish(true);
+      if (isConfirm) {
+        if (optOutBox?.checked && config.onOptOut) config.onOptOut();
+        return finish(true);
+      }
       if (attachmentOptions) {
         const prompt = textareaEl.value.trim();
         const files = Array.from(fileInput.files);
@@ -539,6 +555,8 @@ function showConfirm(message, opts = {}) {
     danger: opts.danger,
     confirmLabel: opts.confirmLabel,
     cancelLabel: opts.cancelLabel,
+    optOutLabel: opts.optOutLabel,
+    onOptOut: opts.onOptOut,
   });
 }
 function showTextPrompt(message, opts = {}) {

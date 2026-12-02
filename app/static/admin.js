@@ -146,7 +146,28 @@ async function loadUsers() {
     });
     roleCell.appendChild(roleSelect);
 
-    row.append(nameCell, roleCell, buildHostsCell(user));
+    // the account's disruption warnings (users.PREFERENCE_DEFAULTS); the user can also switch them in the canvas Settings
+    const warningsCell = document.createElement("td");
+    const warningsBox = document.createElement("input");
+    warningsBox.type = "checkbox";
+    warningsBox.checked = !user.preferences || user.preferences.disruption_warnings !== false;
+    warningsBox.setAttribute("aria-label", `Disruption warnings for ${user.username}`);
+    warningsBox.addEventListener("change", async () => {
+      try {
+        await request(`/admin/users/${encodeURIComponent(user.username)}/preferences`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ disruption_warnings: warningsBox.checked }),
+        });
+        setStatus("ap-users-status", "");
+      } catch (error) {
+        setStatus("ap-users-status", error.message, true);
+        warningsBox.checked = !warningsBox.checked;
+      }
+    });
+    warningsCell.appendChild(warningsBox);
+
+    row.append(nameCell, roleCell, buildHostsCell(user), warningsCell);
 
     const actionCell = document.createElement("td");
     const deleteBtn = document.createElement("button");

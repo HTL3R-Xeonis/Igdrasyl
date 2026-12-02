@@ -327,9 +327,7 @@ async function placeNodeAt(point) {
     return;
   }
   if (!await confirmDisruption(
-    `Add node "${name}" (${role}, ${image})?\n\nThis briefly disrupts every ` +
-    `already-running ESXi-bridged Cloud connection, even for just this one node, ` +
-    `and may take a while.`,
+    `Add "${name}" (${image})?\n\n${DISRUPTION_NOTE}`,
     { title: "Add node", confirmLabel: "Add" }
   )) {
     return;

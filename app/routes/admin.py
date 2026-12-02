@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict
 from app import ai_snippets, audit_log, log_summary, users
 from app.application import app
 from app.auth import require_admin
+from app.routes.auth import PreferencesRequest
 
 AdminUser = Annotated[tuple[str, str], Depends(require_admin)]
 
@@ -137,6 +138,19 @@ def set_user_allowed_hosts(
     except (ValueError, FileNotFoundError) as exc:
         raise _user_error(exc) from exc
     audit_log.record("user_allowed_hosts_changed", _admin[0], username)
+    return updated
+
+
+@app.put("/admin/users/{username}/preferences")
+def set_user_preferences(
+    username: str, body: PreferencesRequest, _admin: AdminUser
+) -> dict[str, bool]:
+    """An admin changes another account's page settings, e.g. switches its disruption warnings off."""
+    try:
+        updated = users.set_preferences(username, body.model_dump(exclude_none=True))
+    except (ValueError, TypeError, FileNotFoundError) as exc:
+        raise _user_error(exc) from exc
+    audit_log.record("user_preferences_changed", _admin[0], f"{username}: {updated}")
     return updated
 
 

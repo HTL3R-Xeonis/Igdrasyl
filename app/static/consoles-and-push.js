@@ -10,9 +10,24 @@ consoleWindowToggle.addEventListener("change", (evt) => {
   }
 });
 
-document.getElementById("settings-disruption-warning").addEventListener("change", (evt) => {
-  showDisruptionWarnings = evt.target.checked;
-});
+// The disruption warnings are an account setting (GET /me, PUT /me/preferences), so they hold on every device. The
+// checkbox shows what the account says once that has loaded; until then (or when it cannot be read) warnings stay on.
+const disruptionWarningToggle = document.getElementById("settings-disruption-warning");
+function setDisruptionWarnings(on, { save = true } = {}) {
+  showDisruptionWarnings = on;
+  disruptionWarningToggle.checked = on;
+  if (save) saveJson("the warning setting", "/me/preferences", { disruption_warnings: on }, "PUT");
+}
+disruptionWarningToggle.addEventListener("change", (evt) => setDisruptionWarnings(evt.target.checked));
+fetch("/me")
+  .then((resp) => (resp.ok ? resp.json() : null))
+  .then((me) => {
+    const on = me && me.preferences ? me.preferences.disruption_warnings : undefined;
+    if (typeof on === "boolean") setDisruptionWarnings(on, { save: false });
+  })
+  .catch(() => {
+    // not readable now: the warnings simply stay on
+  });
 
 document.querySelectorAll("#menu-draw .menu-item[data-draw]").forEach((btn) => {
   btn.addEventListener("click", () => setDrawMode(btn.dataset.draw));

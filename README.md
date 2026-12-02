@@ -523,6 +523,13 @@ proxied request cost ~9.5 ms on the event loop (gateway +11.8 ms per request, at
 now +2.4 ms and ~255 requests/s). Accounts live in `users.json` (gitignored, path
 overridable via `TOPOLOGYOPERATOR_USERS_FILE`); the session-signing secret is
 generated once into `session_secret.key` next to it and persists across restarts.
+Each account also stores its page settings (`preferences`, defaults in `users.PREFERENCE_DEFAULTS`), so they hold on
+every device. So far one: **disruption warnings** - whether the page asks before adding a node, link or interface or
+importing a bundle that deletes nothing ("Running ESXi connections drop for a moment."). A user switches them with
+Settings > Disruption warnings or with "Don't show these warnings again" in the dialog (`PUT /me/preferences`); an admin
+switches them for any account in the admin panel's user list (Warnings column, `PUT /admin/users/{name}/preferences`,
+audit event `user_preferences_changed`). `GET /me` returns them. Actions that delete something (remove an interface, an
+import that deletes devices, Review & Apply) always ask.
 (Behind the gateway these files must be absolute shared paths - see `deploy/README.md`; a gateway or managed backend
 without them refuses to start.) If Mjonyr's test switch `LITERAL_API_VALUES` is set, startup logs a warning
 that the template lists are hardcoded and the template services are not asked.
@@ -1029,7 +1036,9 @@ routes and the "waiting for another change to the lab" phase work for all three 
 
 Every add/remove above deploys immediately, one call at a time. The **Stage Changes** button (top bar, live mode
 only) opens a draft copy of the live topology instead: add/remove nodes and links there first, see a plain-text
-diff against what is actually live, then **Review & Apply** once to run every change back-to-back. It does not
+diff against what is actually live, then **Review & Apply** once to run every change back-to-back. (The dialog's two
+lists shrink to about two rows on a low window and the dialog scrolls when even that does not fit, so its buttons are
+always reachable - before 2026-12-02 they could end up cut off below the dialog.) It does not
 reduce the number of underlying deploys (there is no multi-node batch API) or make them non-disruptive - it
 removes the friction of confirming and watching each one separately. Applying stops at the first failing step;
 everything before it has already happened live and stays applied, and staging stays open so the rest can be

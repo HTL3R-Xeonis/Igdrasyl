@@ -7,11 +7,10 @@ function snapToGrid(value) {
   return Math.round(value / GRID_SIZE) * GRID_SIZE;
 }
 
-// Add node/link and project import all warn that the action briefly
-// disrupts every already-running ESXi-bridged Cloud connection -
-// genuinely true, but repetitive once an operator already knows it.
-// Settings > Disruption warnings toggles whether that confirm still
-// appears at all; when off, the action just proceeds directly.
+// Add node/link/interface and project import warn that running ESXi
+// connections drop for a moment - true, but repetitive once an operator
+// knows it. Settings > Disruption warnings (stored with the account, see
+// confirmDisruption) decides whether that confirm still appears at all.
 let showDisruptionWarnings = true;
 let showPortLabels = true;
 // Offsets of the labels the user has moved, keyed "<node>|<interface>" (port label) or "<node>|" (the node's name);
@@ -163,9 +162,18 @@ document.getElementById("template-refresh-btn").addEventListener("click", async 
 });
 document.getElementById("warning-gns3vm-btn").addEventListener("click", (event) => startGns3Vm(warningGns3Vm, event.currentTarget));
 document.getElementById("template-gns3vm-btn").addEventListener("click", (event) => startGns3Vm(templateGns3Vm, event.currentTarget));
+// The one line every disruption warning ends with (kept short on purpose - the details are in the documentation).
+const DISRUPTION_NOTE = "Running ESXi connections drop for a moment.";
+// Asks before an action that briefly interrupts running ESXi-bridged connections - unless the signed-in account switched
+// these warnings off (Settings > Disruption warnings, or "Don't show again" in the dialog; stored with the account, an
+// admin can switch them for any account in the admin panel). Actions that delete something use showConfirm and always ask.
 function confirmDisruption(message, opts) {
   if (designMode || !showDisruptionWarnings) return Promise.resolve(true);
-  return showConfirm(message, opts);
+  return showConfirm(message, {
+    ...opts,
+    optOutLabel: "Don't show these warnings again",
+    onOptOut: () => setDisruptionWarnings(false),
+  });
 }
 // GNS3's own real "classic" icon set (GPL-2.0, by the GNS3 project -
 // vendored unmodified from the live GNS3 controller's own
