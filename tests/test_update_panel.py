@@ -573,7 +573,18 @@ def test_the_result_joins_the_audit_log_once_with_the_name_of_who_asked(
 
 
 def test_a_run_that_is_still_going_is_not_recorded_yet(client, checked):
-    checked.put("web-status.json", {**RESULT, "state": "running", "outcome": None})
+    # started half a minute ago: RESULT's fixed start time lies more than STALE_RUNNING_SECONDS in the past since
+    # 2026-12-02 08:15 UTC, and a "running" that old counts as an interrupted run (which is recorded)
+    checked.put(
+        "web-status.json",
+        {
+            **RESULT,
+            "state": "running",
+            "outcome": None,
+            "started": stamp(-30),
+            "finished": None,
+        },
+    )
     client.get(URL)
     assert events("update_result") == []
 
