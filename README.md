@@ -99,11 +99,19 @@ reason until it is reachable, and the app connects by itself afterwards (10 s be
   connection on the first ping (measured 2026-12-02 - with the library default of one ping every 20 s every screen
   dropped after exactly 20.1 s and reconnected, which looked like the screen refreshing instead of updating live).
   Both WebSocket hops (gateway to backend, backend to ESXi) accept messages up to 64 MiB instead of the library's 1 MiB.
-  A screen tab has its own toolbar: the desktop size and the zoom actually shown, **Fit** (shrinks a desktop larger than
-  the panel, shows a smaller one at its real size - never enlarged, which only blurs), **1:1** (real pixels, scrolls;
-  the choice is remembered in the browser), **Ctrl+Alt+Del** and **Full screen**. A screen moved into a window of its own
-  opens at, and is resized once to, the VM's real resolution (capped to the monitor). While a dropped connection is
-  re-established the last picture stays on screen. ESXi offers no remote resize of the guest resolution (no
+  A screen tab has its own toolbar: the desktop size and the zoom actually shown, **Fit** (as large as the panel allows:
+  smaller, or larger for a low-resolution console such as OPNsense's 720 x 400 text console; from twice the size on only
+  by whole factors, which stay sharp), **1:1** (real pixels, scrolls; the choice is remembered in the browser),
+  **Ctrl+Alt+Del** and **Full screen**. The fitting uses noVNC's display scale with noVNC's own resize handling routed to
+  it (`_updateScale`), and a screen moved into a pop-out window also gets an observer and a resize listener of that
+  window (Firefox does not report it to the opener's observer). A screen moved into a window of its own opens at, and is
+  resized once to, the VM's real resolution (capped to the monitor). A dropped connection is retried for about two
+  minutes (0.3 s, 1, 2, 3, 5, 8, 13, 20, 30, 30 s - enough to outlast a restart of the app or a short network outage);
+  meanwhile the last picture stays on screen, fitted to the viewport, with "Reconnecting (attempt n of 10)" and the
+  reason above it. A refusal that another attempt cannot change (1008: no such VM, or not powered on) stops at once;
+  then, and after the last attempt, the reason and a **Reconnect** button are shown over the picture. (Before
+  2026-12-02 it gave up after 8 attempts 300 ms apart, ~3 s, and left a frozen picture at the size of the panel it was
+  taken in.) ESXi offers no remote resize of the guest resolution (no
   ExtendedDesktopSize, checked live) and sends mostly lossless rectangles, so a blurry picture is always browser
   scaling - the zoom in the toolbar says how much.
 - Node status (`GET /nodes`, polled by the page): the power state of all ESXi VMs comes from ONE read of the host's VM

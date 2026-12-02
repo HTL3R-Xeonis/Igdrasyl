@@ -9,7 +9,6 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 // ([hidden]), nothing is ever torn down or recreated by a switch, so a
 // background tab keeps receiving real data and is instantly current
 // when switched back to.
-const VM_SCREEN_MAX_CONSECUTIVE_FAILURES = 8;
 let sessions = new Map();   // id -> session object, see ensureSessionPanel
 let activeSessionId = null;
 

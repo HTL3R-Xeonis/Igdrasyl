@@ -749,9 +749,9 @@ function openConsole(nodeName) {
 }
 
 // ---- VM screen view ----
-// How a screen is fitted into its panel: "fit" shrinks a desktop that is larger than the panel and shows a smaller one
-// at its real size (never blown up - an enlarged desktop is only blurrier, not more readable); "1:1" always shows the real
-// pixels and scrolls. Remembered per browser.
+// How a screen is fitted into its panel: "fit" makes the desktop as large as the panel allows - smaller, or larger for a
+// low-resolution console (an OPNsense text console is 720 x 400); from twice the size on, only by whole factors, which
+// stay sharp. "1:1" always shows the real pixels and scrolls. Remembered per browser.
 const VM_SCREEN_SCALE_KEY = "ginnungagap.screenScale";
 function savedScreenScaleMode() {
   try {
@@ -762,15 +762,34 @@ function savedScreenScaleMode() {
 }
 
 // ---- screen scaling (pure decision, no DOM; tests/test_vm_screen_scaling.py runs this block under node) ----
-// Whether noVNC has to shrink the desktop to
-// the viewport, and whether the browser may draw the result with sharp (nearest-neighbour) pixels - only when every
-// desktop pixel becomes a whole number of device pixels (e.g. 1:1 on a 200 % display), where smoothing only blurs.
-function screenScaleDecision(mode, fb, box, shownScale, devicePixelRatio) {
-  const fits = fb.w <= Math.floor(box.w) && fb.h <= Math.floor(box.h);
-  const shrink = mode === "fit" && !fits;
-  const device = shownScale * (devicePixelRatio || 1);
+// The zoom factor for a desktop of size fb in a viewport of size box, and whether the browser may draw it with sharp
+// (nearest-neighbour) pixels - only when every desktop pixel becomes a whole number of device pixels (e.g. 1:1 on a
+// normal display, 2x, or 1:1 on a 200 % display); otherwise smoothing looks better.
+function screenScaleDecision(mode, fb, box, devicePixelRatio) {
+  const dpr = devicePixelRatio || 1;
+  let scale = 1;
+  if (mode === "fit") {
+    const fill = Math.min(box.w / fb.w, box.h / fb.h);
+    scale = fill >= 2 ? Math.floor(fill + 1e-9) : fill;
+  }
+  const device = scale * dpr;
   const crisp = device >= 0.999 && Math.abs(device - Math.round(device)) < 0.01;
-  return { shrink, crisp };
+  return { scale, crisp };
+}
+
+// How long to wait before reconnection attempt n (1-based) after a screen connection dropped: quickly at first, then
+// spaced out, about two minutes in all - long enough to outlast a restart of the app or a short network outage. null:
+// stop trying (the tab then offers a Reconnect button).
+const VM_SCREEN_RETRY_DELAYS_MS = [300, 1000, 2000, 3000, 5000, 8000, 13000, 20000, 30000, 30000];
+function screenRetryDelay(attempt) {
+  return attempt >= 1 && attempt <= VM_SCREEN_RETRY_DELAYS_MS.length ? VM_SCREEN_RETRY_DELAYS_MS[attempt - 1] : null;
+}
+
+// Whether a close of the screen connection is final: the server refused for a reason another attempt cannot change
+// (1008 = no such VM, or not powered on). Everything else - a dropped network, a restarted app, ESXi busy (1011) - is
+// worth retrying.
+function screenCloseIsFinal(code) {
+  return code === 1008;
 }
 // ---- end screen scaling ----
 
@@ -827,7 +846,9 @@ function buildScreenFrame(session) {
   const refit = () => {
     if (pending) return;
     pending = true;
-    requestAnimationFrame(() => {
+    // the frame of the window the screen is in right now (this page or its pop-out) - the other one may not draw
+    const view = session.bodyEl.ownerDocument.defaultView || window;
+    view.requestAnimationFrame(() => {
       pending = false;
       applyScreenScale(session);
     });
@@ -849,6 +870,7 @@ function buildScreenFrame(session) {
   session.screenCleanup = () => {
     sizeObserver.disconnect();
     fbObserver.disconnect();
+    if (session.screenViewObserver) session.screenViewObserver.disconnect();
   };
 }
 
@@ -886,13 +908,29 @@ function applyScreenScale(session) {
   const fb = { w: canvas.width, h: canvas.height };
   const r = session.screenViewport.getBoundingClientRect();
   if (!r.width || !r.height) return; // tab not laid out (yet) - the size observer calls again once it is
-  const box = { w: r.width, h: r.height };
-  let decision = screenScaleDecision(session.screenScaleMode, fb, box, 1, view.devicePixelRatio);
-  rfb.scaleViewport = decision.shrink; // the setter re-scales right away
-  const shown = parseFloat(canvas.style.width) / fb.w || 1;
-  decision = screenScaleDecision(session.screenScaleMode, fb, box, shown, view.devicePixelRatio);
+  const decision = screenScaleDecision(session.screenScaleMode, fb, { w: r.width, h: r.height }, view.devicePixelRatio);
+  // noVNC's own scaling (scaleViewport) can only fit to the viewport; the display's scale also takes a whole factor and
+  // keeps mouse positions right. noVNC's own resize handling is routed here (see openVmScreen), so it never undoes this.
+  rfb._display.scale = decision.scale;
+  // "fit" never needs scrolling: no scrollbar from a rounding pixel (it would shrink the viewport and the picture with it)
+  if (rfb._screen) rfb._screen.style.overflow = session.screenScaleMode === "fit" ? "hidden" : "auto";
   canvas.style.imageRendering = decision.crisp ? "pixelated" : "";
-  session.screenInfoEl.textContent = `${fb.w} × ${fb.h} · ${Math.round(shown * 100)} %`;
+  // Firefox does not report size changes of an element in another window to the observer of the page that made it, so a
+  // screen moved into a pop-out window gets an observer of that window too (plus its resize event).
+  if (session.screenResizeView !== view) {
+    if (session.screenViewObserver) session.screenViewObserver.disconnect();
+    session.screenViewObserver = new view.ResizeObserver(session.screenRefit);
+    session.screenViewObserver.observe(session.screenViewport);
+    view.addEventListener("resize", session.screenRefit);
+    session.screenResizeView = view;
+  }
+  // Changing the picture's size can change the viewport's own (a scrollbar of the window appears or goes): fit again until
+  // it is stable - a few rounds at most.
+  const after = session.screenViewport.getBoundingClientRect();
+  const moved = Math.abs(after.width - r.width) > 0.5 || Math.abs(after.height - r.height) > 0.5;
+  session.screenRefitRounds = moved ? (session.screenRefitRounds || 0) + 1 : 0;
+  if (moved && session.screenRefitRounds <= 3) session.screenRefit();
+  session.screenInfoEl.textContent = `${fb.w} \u00d7 ${fb.h} \u00b7 ${Math.round(decision.scale * 100)} %`;
   autoSizeScreenWindow(session);
 }
 
@@ -914,20 +952,18 @@ function autoSizeScreenWindow(session) {
 }
 
 // A still copy of the last picture, shown over the viewport while a dropped connection is re-established - instead of a
-// black panel that redraws from nothing.
+// black panel that redraws from nothing. It is fitted to the viewport by CSS (.screen-freeze canvas), so it follows the
+// window when that changes meanwhile (it used to keep the size of the panel it was taken in).
 function freezeScreen(session) {
   const old = session.screenCanvas;
   if (!old || !old.width || !old.height) return;
-  session.screenViewport.querySelectorAll(".screen-freeze").forEach((el) => el.remove());
+  if (session.screenViewport.querySelector(".screen-freeze")) return; // keep the first copy over several attempts
   const layer = document.createElement("div");
   layer.className = "screen-freeze";
   const copy = document.createElement("canvas");
   copy.width = old.width;
   copy.height = old.height;
   copy.getContext("2d").drawImage(old, 0, 0);
-  copy.style.width = old.style.width;
-  copy.style.height = old.style.height;
-  copy.style.imageRendering = old.style.imageRendering;
   layer.appendChild(copy);
   session.screenViewport.appendChild(layer);
 }
@@ -937,6 +973,35 @@ function unfreezeScreen(session) {
   setTimeout(() => {
     session.screenViewport.querySelectorAll(".screen-freeze").forEach((el) => el.remove());
   }, 400);
+}
+
+// The state of a dropped connection, over the picture: "reconnecting" with the attempt, or - after the last attempt or a
+// final refusal - why, and a Reconnect button. null removes it.
+function showScreenOverlay(session, state) {
+  session.screenViewport.querySelectorAll(".screen-overlay").forEach((el) => el.remove());
+  if (!state) return;
+  const box = document.createElement("div");
+  box.className = `screen-overlay ${state.final ? "final" : ""}`.trim();
+  const text = document.createElement("div");
+  text.className = "screen-overlay-text";
+  text.textContent = state.text;
+  box.appendChild(text);
+  if (state.final) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "screen-btn";
+    button.textContent = "Reconnect";
+    button.addEventListener("click", () => openVmScreen(session.nodeName));
+    box.appendChild(button);
+  }
+  session.screenViewport.appendChild(box);
+}
+
+function describeScreenClose(close) {
+  if (!close) return "the connection dropped";
+  if (close.reason) return close.reason;
+  if (close.code === 1006) return "the connection was cut (network or server gone)";
+  return `the connection closed (code ${close.code})`;
 }
 
 async function openVmScreen(nodeName, opts) {
@@ -957,6 +1022,7 @@ async function openVmScreen(nodeName, opts) {
     session.screenWanted = true;
     session.reconnectAttempts = 0;
     if (firstOpen) buildScreenFrame(session);
+    else showScreenOverlay(session, { text: "Connecting\u2026" });
   }
 
   setSessionStatus(session, isReconnect ? "reconnecting…" : "connecting…");
@@ -981,7 +1047,15 @@ async function openVmScreen(nodeName, opts) {
 
   const thisRfb = new RFB(screenHost, url, { wsProtocols: ["binary"] });
   session.rfb = thisRfb;
-  thisRfb.scaleViewport = false; // applyScreenScale decides once the desktop size is known
+  // noVNC re-scales on every size change through _updateScale (to 1.0 without scaleViewport) - routed to our own fitting
+  thisRfb._updateScale = () => applyScreenScale(session);
+  let lastClose = null;
+  if (thisRfb._sock && thisRfb._sock._websocket) {
+    // the close code and reason the server gave (e.g. "VM 'PC4' must be powered on") - noVNC itself does not pass them on
+    thisRfb._sock._websocket.addEventListener("close", (evt) => {
+      lastClose = { code: evt.code, reason: evt.reason };
+    });
+  }
   thisRfb.resizeSession = false; // ESXi's WebMKS offers no remote resize (no ExtendedDesktopSize, checked live)
   thisRfb.showDotCursor = true;
   thisRfb.qualityLevel = 9; // best picture where the host uses JPEG at all (ESXi sends mostly lossless rectangles)
@@ -997,24 +1071,35 @@ async function openVmScreen(nodeName, opts) {
     adoptCanvas();
     session.reconnectAttempts = 0;
     setSessionStatus(session, "connected", "status-ok");
+    showScreenOverlay(session, null);
     session.screenRefit();
     unfreezeScreen(session);
   });
-  thisRfb.addEventListener("disconnect", () => {
+  // noVNC reports the disconnect from inside the socket's close event, before our own close listener has seen the code -
+  // so it is handled once that event is over
+  thisRfb.addEventListener("disconnect", () => setTimeout(onDisconnect, 0));
+  function onDisconnect() {
     // session.rfb !== thisRfb: a newer attempt has already superseded
     // this one - don't double-reconnect or clobber its state.
     if (!session.screenWanted || session.rfb !== thisRfb) return;
 
     freezeScreen(session);
+    const why = describeScreenClose(lastClose);
+    console.warn(`VM screen ${nodeName}: ${why}`, lastClose);
     session.reconnectAttempts += 1;
-    if (session.reconnectAttempts > VM_SCREEN_MAX_CONSECUTIVE_FAILURES) {
-      setSessionStatus(session, "screen keeps disconnecting - giving up for now, click Screen to retry", "status-bad");
+    const delay = screenCloseIsFinal(lastClose && lastClose.code) ? null : screenRetryDelay(session.reconnectAttempts);
+    if (delay === null) {
       session.screenWanted = false;
+      setSessionStatus(session, `disconnected: ${why}`, "status-bad");
+      showScreenOverlay(session, { final: true, text: `Disconnected: ${why}.` });
       return;
     }
-    setSessionStatus(session, "reconnecting…");
-    setTimeout(() => openVmScreen(nodeName, { isReconnect: true }), 300);
-  });
+    setSessionStatus(session, `reconnecting (attempt ${session.reconnectAttempts})\u2026`);
+    showScreenOverlay(session, {
+      text: `Reconnecting (attempt ${session.reconnectAttempts} of ${VM_SCREEN_RETRY_DELAYS_MS.length}) - ${why}`,
+    });
+    setTimeout(() => openVmScreen(nodeName, { isReconnect: true }), delay);
+  }
   thisRfb.addEventListener("credentialsrequired", () => {
     setSessionStatus(session, "server requires credentials (not supported by this viewer)", "status-bad");
   });
