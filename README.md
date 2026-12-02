@@ -502,8 +502,14 @@ auth popup) with a "Stay logged in" checkbox - unchecked sessions last 12 hours,
 checked ones last 30 days; its background is a blurred photo (`app/static/login-bg.jpg`)
 behind a glass-panel card, still styled from `styles.css` so it stays in sync with
 the rest of the app's theme. Passwords are hashed with salted PBKDF2-HMAC-SHA256
-(600,000 iterations); sessions are HMAC-signed cookies. Both use only the standard
-library - no new dependency. Accounts live in `users.json` (gitignored, path
+(600,000 iterations, ~0.36 s per check on the testbox); sessions are HMAC-signed cookies. Both use only the standard
+library - no new dependency. The check runs in a worker thread, so a login never holds up other requests, and an unknown
+username is checked against a dummy hash, so the answer time does not tell which usernames exist (both measured
+2026-12-02: before, an unknown name was answered in 2 ms and a real one in 362 ms, and the gateway answered nothing else
+during a login). The gateway asks systemd whether the selected backend runs at most every 2 s per host
+(`backend_manager.is_active_cached`) and decides the target in a worker thread; before, a `systemctl` call on every
+proxied request cost ~9.5 ms on the event loop (gateway +11.8 ms per request, at most ~76 requests/s for all users;
+now +2.4 ms and ~255 requests/s). Accounts live in `users.json` (gitignored, path
 overridable via `TOPOLOGYOPERATOR_USERS_FILE`); the session-signing secret is
 generated once into `session_secret.key` next to it and persists across restarts.
 (Behind the gateway these files must be absolute shared paths - see `deploy/README.md`; a gateway or managed backend

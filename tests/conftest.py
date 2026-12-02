@@ -32,6 +32,17 @@ _FIXTURE_TOPOLOGY = str(Path(__file__).parent / "fixtures" / "topology.yaml")
 
 
 @pytest.fixture(autouse=True)
+def _fresh_backend_active_cache():
+    """backend_manager.is_active_cached keeps answers for 2 s across calls - a test that patches is_active must not get
+    the answer an earlier test left behind."""
+    from app import backend_manager
+
+    backend_manager.forget_active()
+    yield
+    backend_manager.forget_active()
+
+
+@pytest.fixture(autouse=True)
 def _service_urls_in_the_environment(monkeypatch):
     """
     A host profile must name its service addresses itself or the environment must (app/required_settings.py); the

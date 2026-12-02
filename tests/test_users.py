@@ -347,3 +347,22 @@ def test_ensure_bootstrap_admin_uses_a_password_from_the_environment_and_never_r
     )  # nothing to log: the value is not the default
     assert users.authenticate("admin", "chosen-by-the-installer") == "admin"
     assert users.authenticate("admin", "admin") is None
+
+
+def test_an_unknown_username_costs_one_full_password_check_like_a_wrong_password(
+    monkeypatch,
+):
+    # F55: without it an unknown name was answered at once and a real one after ~0.36 s - the time told which exist
+    users.create_user("alice", "correct-horse", "user")
+    checked = []
+    real = users.verify_password
+
+    def counting(password, stored):
+        checked.append(stored.split("$")[1])
+        return real(password, stored)
+
+    monkeypatch.setattr(users, "verify_password", counting)
+    assert users.authenticate("nobody-by-this-name", "correct-horse") is None
+    assert users.authenticate("alice", "wrong") is None
+    assert len(checked) == 2
+    assert checked[0] == checked[1]  # same number of rounds for both

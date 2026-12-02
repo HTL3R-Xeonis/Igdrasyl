@@ -24,6 +24,7 @@ from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Form, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 from app import audit_log, users
 from app.auth import (
@@ -225,7 +226,9 @@ def register(app: FastAPI, *, logout_cookies: tuple[str, ...] = ()) -> None:
         delay = _pending_delay(username)
         if delay:
             await asyncio.sleep(delay)
-        role = users.authenticate(username, password)
+        # ~0.36 s of PBKDF2 - in a worker thread, so a login (or a password guesser) never holds up the event loop and
+        # with it every other request and open console/screen (F55)
+        role = await run_in_threadpool(users.authenticate, username, password)
         if role is None:
             _record_failure(username)
             audit_log.record("login_failure", username)

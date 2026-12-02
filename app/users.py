@@ -378,10 +378,31 @@ def delete_user(username: str) -> None:
         _write(users)
 
 
+_dummy_hash: str | None = None
+_dummy_hash_lock = Lock()
+
+
+def _hash_for_unknown_user() -> str:
+    """A hash nobody's password matches, made once: an unknown username is checked against it, so its answer takes as
+    long as a wrong password for a real account and the answer time does not tell which usernames exist (F55)."""
+    global _dummy_hash
+    with _dummy_hash_lock:
+        if _dummy_hash is None:
+            _dummy_hash = hash_password(secrets.token_urlsafe(32))
+        return _dummy_hash
+
+
 def authenticate(username: str, password: str) -> str | None:
-    """Returns the user's role on success, None on a bad username/password - never raises for bad credentials."""
+    """
+    Returns the user's role on success, None on a bad username/password - never raises for bad credentials.
+    Always computes one full password hash, also for an unknown username (see _hash_for_unknown_user). Takes ~0.36 s
+    (600 000 PBKDF2 rounds on the testbox) - call it from a worker thread, never on the event loop.
+    """
     entry = _read().get(username)
-    if entry is None or not verify_password(password, entry["password_hash"]):
+    if entry is None:
+        verify_password(password, _hash_for_unknown_user())
+        return None
+    if not verify_password(password, entry["password_hash"]):
         return None
     return entry["role"]
 

@@ -119,3 +119,64 @@ def test_wait_healthy_false_on_a_non_200_status():
     assert not backend_manager.wait_healthy(
         9200, timeout_seconds=0.2, http_get=lambda url, timeout: FakeResponse()
     )
+
+
+def test_is_active_cached_asks_systemd_once_within_the_cache_window():
+    # F54: the gateway asked systemd on every proxied request (~9.5 ms each, on its event loop)
+    calls = []
+    now = [100.0]
+
+    def inspect(args):
+        calls.append(args)
+        return "active"
+
+    clock = lambda: now[0]
+    assert backend_manager.is_active_cached("lab-a.yml", inspect=inspect, clock=clock)
+    now[0] += backend_manager.ACTIVE_CACHE_SECONDS - 0.1
+    assert backend_manager.is_active_cached("lab-a.yml", inspect=inspect, clock=clock)
+    assert len(calls) == 1
+    now[0] += 0.2  # window over: asks again
+    assert backend_manager.is_active_cached("lab-a.yml", inspect=inspect, clock=clock)
+    assert len(calls) == 2
+
+
+def test_is_active_cached_keeps_profiles_apart_and_caches_a_stopped_unit_too():
+    answers = {
+        "xeonis-backend@lab-a.service": "active",
+        "xeonis-backend@lab-b.service": "inactive",
+    }
+    clock = lambda: 5.0
+    inspect = lambda args: answers[args[-1]]
+    assert backend_manager.is_active_cached("lab-a.yml", inspect=inspect, clock=clock)
+    assert not backend_manager.is_active_cached(
+        "lab-b.yml", inspect=inspect, clock=clock
+    )
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart"])
+def test_changing_the_unit_forgets_the_cached_answer(action):
+    state = {"answer": "inactive"}
+    clock = lambda: 5.0
+    inspect = lambda args: state["answer"]
+    assert not backend_manager.is_active_cached(
+        "lab-a.yml", inspect=inspect, clock=clock
+    )
+    state["answer"] = "active"
+    getattr(backend_manager, action)("lab-a.yml", runner=lambda args: 0)
+    assert backend_manager.is_active_cached("lab-a.yml", inspect=inspect, clock=clock)
+
+
+def test_ensure_running_forgets_the_cached_answer_once_it_started_the_unit():
+    state = {"answer": "inactive"}
+    clock = lambda: 5.0
+    inspect = lambda args: state["answer"]
+    assert not backend_manager.is_active_cached(
+        "lab-a.yml", inspect=inspect, clock=clock
+    )
+
+    def runner(args):
+        state["answer"] = "active"
+        return 0
+
+    backend_manager.ensure_running("lab-a.yml", runner=runner, inspect=inspect)
+    assert backend_manager.is_active_cached("lab-a.yml", inspect=inspect, clock=clock)

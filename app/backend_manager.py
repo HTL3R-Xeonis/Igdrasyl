@@ -16,6 +16,7 @@ they pass a fake that records what would have been run.
 from __future__ import annotations
 
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 
@@ -62,6 +63,42 @@ def is_active(filename: str, *, inspect: Inspect = default_inspect) -> bool:
     return output == "active"
 
 
+# How long is_active_cached trusts an answer. The gateway asks on EVERY proxied request; one `systemctl --user
+# is-active` costs ~9.5 ms (measured on the testbox 2026-12-02), which made every request ~12 ms slower and - as it ran
+# on the event loop - capped the gateway at ~76 requests/s for all users together (finding F54). A unit that stops
+# within this window is still found out: the forwarded request is refused by the dead port and answered with 502.
+ACTIVE_CACHE_SECONDS = 2.0
+_active_cache: dict[str, tuple[float, bool]] = {}
+_active_cache_lock = threading.Lock()
+
+
+def is_active_cached(
+    filename: str,
+    *,
+    inspect: Inspect = default_inspect,
+    clock: Callable[[], float] = time.monotonic,
+) -> bool:
+    """is_active, answered from a short cache (ACTIVE_CACHE_SECONDS) - for the per-request check of the gateway only.
+    start/stop/restart/ensure_running through this module forget the cached answer of that profile right away."""
+    with _active_cache_lock:
+        cached = _active_cache.get(filename)
+        if cached is not None and clock() - cached[0] < ACTIVE_CACHE_SECONDS:
+            return cached[1]
+    active = is_active(filename, inspect=inspect)
+    with _active_cache_lock:
+        _active_cache[filename] = (clock(), active)
+    return active
+
+
+def forget_active(filename: str | None = None) -> None:
+    """Drops the cached is_active answer of one profile (or of all) - after anything that changes the unit's state."""
+    with _active_cache_lock:
+        if filename is None:
+            _active_cache.clear()
+        else:
+            _active_cache.pop(filename, None)
+
+
 def state(filename: str, *, inspect: Inspect = default_inspect) -> str:
     """ "running", "starting" (systemd is bringing the unit up or restarting it) or "stopped" - what a person is told when it is not reachable."""
     output = inspect(["systemctl", "--user", "is-active", unit_name(filename)])
@@ -73,11 +110,15 @@ def state(filename: str, *, inspect: Inspect = default_inspect) -> str:
 
 
 def start(filename: str, *, runner: Runner = default_runner) -> None:
+    forget_active(filename)
     runner(["systemctl", "--user", "start", unit_name(filename)])
+    forget_active(filename)
 
 
 def stop(filename: str, *, runner: Runner = default_runner) -> None:
+    forget_active(filename)
     runner(["systemctl", "--user", "stop", unit_name(filename)])
+    forget_active(filename)
 
 
 def restart(filename: str, *, runner: Runner = default_runner) -> None:
@@ -89,7 +130,9 @@ def restart(filename: str, *, runner: Runner = default_runner) -> None:
     any open console/VM-screen WebSocket sessions on that backend before
     calling this - this module has no visibility into those itself.
     """
+    forget_active(filename)
     runner(["systemctl", "--user", "restart", unit_name(filename)])
+    forget_active(filename)
 
 
 def ensure_running(

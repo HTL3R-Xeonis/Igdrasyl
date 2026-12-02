@@ -127,7 +127,7 @@ def get_target(scope) -> tuple[str, int] | None:
         # Fail closed: no backend is picked rather than guessing a port (activating a host names the problem to the admin).
         logger.error(str(exc))
         return None
-    if port is None or not backend_manager.is_active(filename):
+    if port is None or not backend_manager.is_active_cached(filename):
         return None
     backend_presence.record(filename, username)
     return ("127.0.0.1", port)

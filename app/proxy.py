@@ -326,7 +326,9 @@ def make_proxy_app(
     async def proxy_app(scope, receive, send) -> None:
         if scope["type"] not in ("http", "websocket"):
             return
-        target = get_target(scope)
+        # In a worker thread: deciding the target reads the account file and may ask systemd whether the backend runs -
+        # blocking work that, on the event loop, held up every other request and open console/screen of all users (F54).
+        target = await run_in_threadpool(get_target, scope)
         if target is None:
             await _unavailable(scope, send, redirect_html_to=redirect_html_to)
             return
