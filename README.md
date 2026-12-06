@@ -1206,6 +1206,11 @@ unrelated to the design checkpoints of `app/project_snapshots.py`.)
   `vm_snapshot_group_finished`, `vm_snapshot_expired_removed`, `vm_snapshot_failed`; user, VM, snapshot name). Written by the
   backend process into its `TOPOLOGYOPERATOR_AUDIT_LOG_FILE`: in a gateway install the admin panel shows them only when the backend
   writes to the same file as the gateway.
+- **Default keep time.** The "Keep for" field of both snapshot dialogs starts with `snapshots.default_keep_days` of the host profile
+  (default **30**; 1-365; `0` = no default, the field starts empty and a snapshot is kept until deleted;
+  a number field in the host configuration form, `settings.example.yml`). The user can change or clear the field per snapshot.
+  `GET /snapshots/settings` returns `{default_keep_days, auto_expire}` for the dialogs. The days only mark the snapshot (see
+  Expiry): nothing is removed unless `auto_expire` is on, and the dialog says so under the field.
 - **Expiry.** "Keep for N days" stores `[ginnungagap-expires=2026-12-20T10:00:00Z]` (UTC) as the LAST line of the snapshot's
   description (the list shows it as "expires", not as text; a marker-looking line typed by a user is dropped). With
   `snapshots.auto_expire: true` in the host profile (`settings.example.yml`, a checkbox of the host configuration form; default
@@ -1477,7 +1482,7 @@ pip install -e ".[test]"
 pytest
 ```
 
-2110 tests, all offline (mocked ESXi/pyvmomi, real local TCP servers
+2135 tests, all offline (mocked ESXi/pyvmomi, real local TCP servers
 standing in for GNS3 consoles/Netmiko targets - no real infrastructure
 needed).
 

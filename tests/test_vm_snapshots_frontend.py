@@ -70,3 +70,15 @@ def test_the_form_offers_what_the_feature_promises():
     ):
         assert f'id="{element}"' in HTML
     assert "paused for a moment" in HTML and "needs VMware Tools" in HTML
+
+
+def test_the_dialogs_fill_keep_for_from_the_host_profile():
+    from pathlib import Path
+
+    static = Path(__file__).resolve().parent.parent / "app" / "static"
+    js = (static / "vm-snapshots.js").read_text(encoding="utf-8")
+    html = (static / "index.html").read_text(encoding="utf-8")
+    assert 'fetch("/snapshots/settings")' in js and "default_keep_days" in js
+    # both dialogs ask for the defaults when they open
+    assert js.count("vmSnapshotsApplyDefaults()") >= 2
+    assert 'id="vm-snapshot-keep-note"' in html

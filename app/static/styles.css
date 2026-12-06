@@ -1990,6 +1990,7 @@ input:focus, select:focus, textarea:focus {
   border: 1px solid var(--border); border-radius: 4px; padding: 7px 9px;
 }
 .vm-snapshot-option { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+#vm-snapshot-keep-note { color: var(--dim); font-size: 12px; margin-top: -4px; }
 #vm-snapshot-keep { width: 80px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; }
 #vm-snapshot-submit { align-self: flex-start; }
 #vm-snapshots-confirm-text { white-space: pre-wrap; }

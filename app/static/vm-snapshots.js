@@ -337,6 +337,24 @@ function resetVmSnapshotsDialog(title) {
   vmSnapshotsToolsMissing = false;
 }
 
+// Fills "Keep for" with the host profile's snapshots.default_keep_days and tells when the days do not remove anything by themselves.
+async function vmSnapshotsApplyDefaults() {
+  const note = document.getElementById("vm-snapshot-keep-note");
+  note.hidden = true;
+  try {
+    const response = await fetch("/snapshots/settings");
+    if (!response.ok) return;
+    const settings = await response.json();
+    document.getElementById("vm-snapshot-keep").value = settings.default_keep_days ?? "";
+    note.textContent = settings.auto_expire
+      ? "Expired snapshots are removed automatically."
+      : "The days only mark the snapshot: expired ones are removed only with snapshots.auto_expire in the host profile.";
+    note.hidden = !(document.getElementById("vm-snapshot-keep").value);
+  } catch {
+    // the field stays empty: nothing is lost, the snapshot is just kept until deleted
+  }
+}
+
 async function openVmSnapshots(name) {
   vmSnapshotsNode = name;
   resetVmSnapshotsDialog("Snapshots");
@@ -345,7 +363,7 @@ async function openVmSnapshots(name) {
   document.getElementById("vm-snapshot-submit").textContent = "Take snapshot";
   vmSnapshotsSetBusy(false);
   vmSnapshotsDialog.showModal();
-  await loadVmSnapshots();
+  await Promise.all([vmSnapshotsApplyDefaults(), loadVmSnapshots()]);
 }
 
 function openVmSnapshotsGroup() {
@@ -361,6 +379,7 @@ function openVmSnapshotsGroup() {
   document.getElementById("vm-snapshot-submit").textContent = "Snapshot all VMs";
   vmSnapshotsSetBusy(false);
   vmSnapshotsDialog.showModal();
+  vmSnapshotsApplyDefaults();
 }
 
 document.getElementById("vm-snapshot-form").addEventListener("submit", async (evt) => {

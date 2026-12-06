@@ -44,6 +44,7 @@ FIELDS.update(
         "config_push.telnet_extra_error_markers": set(),
         "console.telnet_naws": False,
         "snapshots.auto_expire": False,
+        "snapshots.default_keep_days": 30,
         **{
             f"esxi.{name}": getattr(Settings.ESXI, name.upper())
             for name in (
@@ -72,6 +73,7 @@ GROUPS = [
             "config_push.telnet_extra_error_markers",
             "console.telnet_naws",
             "snapshots.auto_expire",
+            "snapshots.default_keep_days",
         ],
     ),
     (
@@ -115,6 +117,7 @@ HELP = {
     "config_push.telnet_extra_error_markers": "One per line, not case-sensitive. A command whose output contains one of these lines counts as failed; needs the switch above.",
     "console.telnet_naws": "GNS3 consoles in the browser: tell a device that asks for the window size (Telnet NAWS) how big the terminal is, and again when the panel is resized. Off by default.",
     "snapshots.auto_expire": 'VM snapshots: remove the snapshots Igdrasyl made with "keep for N days" once those days have passed (checked every 15 minutes). Snapshots made elsewhere are never touched. Off by default.',
+    "snapshots.default_keep_days": 'VM snapshots: the number of days the "Keep for" field of the snapshot dialogs starts with (1-365; 0 = no default, snapshots are kept until deleted). The days only mark a snapshot; it is removed automatically only with the switch above. Default 30.',
     "esxi.delete_unused_vms": "During a full deployment, delete tool-created VMs absent from the new topology.",
     "esxi.gns3_vm_template_id": "OVA resource used to create or recover the GNS3 VM. Templates come from the configured template API.",
     "esxi.ignore_port_groups": "One per line. Include the GNS3 management port group to protect it during full deployments.",
@@ -345,6 +348,15 @@ def validate_fields(values):
                 raise ValueError("Generation retries must be a whole number") from None
             if value < 0:
                 raise ValueError("Generation retries cannot be negative")
+        elif key == "snapshots.default_keep_days":
+            try:
+                value = int(value)
+            except ValueError:
+                raise ValueError(
+                    "Snapshot default keep days must be a whole number"
+                ) from None
+            if not 0 <= value <= 365:
+                raise ValueError("Snapshot default keep days must be from 0 to 365")
         elif key == "esxi.gns3_vm_template_id":
             if value and not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", value):
                 raise ValueError("GNS3 VM template selection is invalid")

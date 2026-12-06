@@ -494,11 +494,101 @@ def test_without_a_profile_or_with_a_broken_one_the_switch_is_off(
 def test_the_switch_is_a_checkbox_of_the_host_form_defaulting_to_off(profile_text=None):
     assert connection_settings.effective_defaults()["snapshots.auto_expire"] == "false"
     document = connection_settings.build_document({"snapshots.auto_expire": "true"})
-    assert document["snapshots"] == {"auto_expire": True}
+    assert document["snapshots"]["auto_expire"] is True
     schema = {
         f["key"]: f for group in connection_settings.schema() for f in group["fields"]
     }
     assert schema["snapshots.auto_expire"]["type"] == "boolean"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("snapshots:\n  default_keep_days: 7\n", 7),
+        ("snapshots:\n  default_keep_days: 365\n", 365),
+        ("snapshots:\n  default_keep_days: 0\n", None),
+        ("snapshots: {}\n", 30),
+        ("esxi:\n  ip: 1.2.3.4\n", 30),
+        ("snapshots:\n  default_keep_days: 366\n", 30),
+        ("snapshots:\n  default_keep_days: -1\n", 30),
+        ("snapshots:\n  default_keep_days: 'ten'\n", 30),
+        ("snapshots:\n  default_keep_days: '14'\n", 30),
+        ("snapshots:\n  default_keep_days: true\n", 30),
+        ("snapshots:\n  default_keep_days: 2.5\n", 30),
+    ],
+)
+def test_default_keep_days_comes_from_the_profile_and_falls_back_to_30(
+    tmp_path, _switch_off, text, expected
+):
+    snapshot_settings.initialise(_profile(tmp_path, text))
+    assert snapshot_settings.default_keep_days() == expected
+
+
+def test_default_keep_days_is_30_without_a_profile_or_with_a_broken_one(
+    tmp_path, _switch_off
+):
+    snapshot_settings.initialise(None)
+    assert snapshot_settings.default_keep_days() == 30
+    snapshot_settings.initialise(_profile(tmp_path, "snapshots: [unclosed\n"))
+    assert snapshot_settings.default_keep_days() == 30
+
+
+def test_the_keep_days_limit_is_the_one_of_the_snapshot_code():
+    assert snapshot_settings.MAX_KEEP_DAYS == vm_snapshots.MAX_KEEP_DAYS
+
+
+def test_default_keep_days_is_a_number_field_of_the_host_form_defaulting_to_30():
+    assert (
+        connection_settings.effective_defaults()["snapshots.default_keep_days"] == "30"
+    )
+    schema = {
+        f["key"]: f for group in connection_settings.schema() for f in group["fields"]
+    }
+    assert schema["snapshots.default_keep_days"]["type"] == "number"
+    document = connection_settings.build_document({"snapshots.default_keep_days": "14"})
+    assert document["snapshots"]["default_keep_days"] == 14
+    # a form that leaves the field out gets the default
+    assert (
+        connection_settings.build_document({})["snapshots"]["default_keep_days"] == 30
+    )
+
+
+@pytest.mark.parametrize("value", ["0", "1", "30", "365"])
+def test_the_host_form_accepts_keep_days_from_0_to_365(value):
+    checked = connection_settings.validate_fields(
+        {"snapshots.default_keep_days": value}
+    )
+    assert checked == {"snapshots.default_keep_days": int(value)}
+
+
+@pytest.mark.parametrize("value", ["", "-1", "366", "ten", "2.5"])
+def test_the_host_form_refuses_other_keep_days(value):
+    with pytest.raises(ValueError):
+        connection_settings.validate_fields({"snapshots.default_keep_days": value})
+
+
+def test_the_settings_route_tells_the_dialogs_the_default_and_whether_expiry_runs(
+    client, tmp_path, _switch_off
+):
+    snapshot_settings.initialise(
+        _profile(tmp_path, "snapshots:\n  auto_expire: true\n  default_keep_days: 14\n")
+    )
+    assert client.get("/snapshots/settings").json() == {
+        "default_keep_days": 14,
+        "auto_expire": True,
+    }
+    snapshot_settings.initialise(
+        _profile(tmp_path, "snapshots:\n  default_keep_days: 0\n")
+    )
+    assert client.get("/snapshots/settings").json() == {
+        "default_keep_days": None,
+        "auto_expire": False,
+    }
+    snapshot_settings.initialise(None)
+    assert client.get("/snapshots/settings").json() == {
+        "default_keep_days": 30,
+        "auto_expire": False,
+    }
 
 
 def test_the_example_settings_document_the_switch():
@@ -506,6 +596,7 @@ def test_the_example_settings_document_the_switch():
 
     text = (Path(__file__).resolve().parent.parent / "settings.example.yml").read_text()
     assert "snapshots:" in text and "auto_expire" in text
+    assert "default_keep_days" in text
 
 
 # ---- the sweep thread ----

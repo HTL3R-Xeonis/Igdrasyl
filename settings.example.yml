@@ -67,8 +67,11 @@ incremental_deploy: true
 # line [ginnungagap-expires=<UTC time>] at the end of the snapshot's description. auto_expire: true starts a background sweep
 # (every 15 minutes) that removes exactly the snapshots carrying that line whose time has passed - never a snapshot made
 # elsewhere or without the line. Default (key left out): false, nothing is removed by itself.
+# default_keep_days is what the "Keep for" field of the snapshot dialogs starts with: 1-365 days, 0 = no default (the field is
+# empty, a snapshot is kept until somebody deletes it). Default (key left out): 30.
 # snapshots:
 #   auto_expire: true
+#   default_keep_days: 30
 
 esxi:
   ip: 10.20.20.202

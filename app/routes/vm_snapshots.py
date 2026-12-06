@@ -7,7 +7,7 @@ from typing import Annotated, Any
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel
 
-from app import vm_snapshot_jobs, vm_snapshots
+from app import snapshot_settings, vm_snapshot_jobs, vm_snapshots
 from app.application import app
 from app.auth import current_user
 from app.routes.common import (
@@ -30,6 +30,18 @@ class SnapshotRequest(BaseModel):
 
 def _refuse(exc: vm_snapshots.SnapshotError) -> HTTPException:
     return HTTPException(exc.status, str(exc))
+
+
+@app.get("/snapshots/settings")
+def snapshot_ui_settings() -> dict[str, Any]:
+    """
+    What the host profile's `snapshots` section means for the dialogs: `default_keep_days` (the "Keep for" field starts with it;
+    null = no default, keep until deleted) and whether `auto_expire` removes expired snapshots by itself.
+    """
+    return {
+        "default_keep_days": snapshot_settings.default_keep_days(),
+        "auto_expire": snapshot_settings.auto_expire_enabled(),
+    }
 
 
 @app.get("/nodes/{name}/snapshots")
