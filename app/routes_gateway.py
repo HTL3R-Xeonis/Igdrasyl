@@ -61,6 +61,8 @@ from app import (
     internal_credentials,
     ova_templates,
     profile_secrets,
+    profile_state,
+    project_selection,
     required_settings,
     settings_profiles,
     users,
@@ -254,7 +256,7 @@ def _pick_backend_page(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ginnungagap - Choose a server</title>
 <link rel="icon" type="image/svg+xml" href="/ginnungagap-mark.svg">
-<link rel="stylesheet" href="/styles.css?v=ginnungagap-91">
+<link rel="stylesheet" href="/styles.css?v=ginnungagap-93">
 <style>
   body {{ display: block; padding: 0 16px; }}
   main.backend-picker {{ display: block; width: 100%; max-width: 640px; margin: 0 auto; padding: 56px 0 40px; }}
@@ -596,6 +598,17 @@ def register(app: FastAPI) -> None:
                 raise HTTPException(409, "The GNS3 VM deploy check is in progress.")
             settings_call(settings_profiles.delete_profile, filename)
             settings_call(profile_secrets.delete, filename)
+            # The same clean-up the backend's own delete route does: the host's canvas files and its project selection (a left-over
+            # selection kept the project "in use" and blocked deleting it from the library), and its backend, which would
+            # otherwise restart in a loop without a settings file.
+            settings_call(profile_state.delete, filename)
+            project_selection.forget(filename)
+            try:
+                backend_manager.stop(filename)
+            except OSError as exc:
+                logger.warning(
+                    f"Could not stop the backend of the deleted host {filename}: {exc}"
+                )
             deploy_jobs.pop(filename, None)
             try:
                 backend_ports.forget_port(filename)

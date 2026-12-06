@@ -30,7 +30,12 @@ def _isolated_stores(tmp_path, monkeypatch):
     monkeypatch.setenv(
         "TOPOLOGYOPERATOR_BACKEND_PORTS_FILE", str(tmp_path / "ports.json")
     )
+    monkeypatch.setenv(
+        "TOPOLOGYOPERATOR_PROJECT_SELECTIONS", str(tmp_path / "selections.json")
+    )
     monkeypatch.delenv("TOPOLOGYOPERATOR_SETTINGS", raising=False)
+    # the host delete stops the profile's systemd unit: never touch the real one from a test
+    monkeypatch.setattr(backend_manager, "stop", lambda filename, **_: None)
     yield
 
 
@@ -264,6 +269,50 @@ def test_deleting_a_profile_also_forgets_its_assigned_port(gateway_client):
     backend_ports.assign_port("host-a.yml")
     gateway_client.delete("/settings-profiles/host-a.yml")
     assert backend_ports.get_port("host-a.yml") is None
+
+
+def test_deleting_a_profile_drops_its_project_selection_state_and_stops_its_backend(
+    gateway_client, monkeypatch, tmp_path
+):
+    import json
+
+    from app import profile_state
+
+    stopped = []
+    monkeypatch.setattr(
+        backend_manager, "stop", lambda filename, **_: stopped.append(filename)
+    )
+    _upload(gateway_client)
+    _upload(gateway_client, filename="host-b.yml")
+    selections = tmp_path / "selections.json"
+    selections.write_text(
+        json.dumps(
+            {
+                "host-a.yml": {"project_id": "p1", "project_name": "P"},
+                "host-b.yml": {"project_id": "p1", "project_name": "P"},
+            }
+        )
+    )
+    state = profile_state.state_dir("host-a.yml")
+    state.mkdir(parents=True)
+    (state / "layout.json").write_text("{}")
+
+    assert gateway_client.delete("/settings-profiles/host-a.yml").status_code == 200
+
+    assert list(json.loads(selections.read_text())) == ["host-b.yml"]
+    assert not state.exists()
+    assert stopped == ["host-a.yml"]
+
+
+def test_deleting_a_profile_still_succeeds_when_systemctl_is_missing(
+    gateway_client, monkeypatch
+):
+    def no_systemctl(filename, **_):
+        raise FileNotFoundError("systemctl")
+
+    monkeypatch.setattr(backend_manager, "stop", no_systemctl)
+    _upload(gateway_client)
+    assert gateway_client.delete("/settings-profiles/host-a.yml").status_code == 200
 
 
 # --- Activate (any user) / restart (admin only) --------------------------

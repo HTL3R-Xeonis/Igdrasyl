@@ -424,8 +424,10 @@ function openModal(config) {
       textareaEl.placeholder = config.placeholder || "";
     }
 
+    let overlayHome = null;
     function finish(result) {
       overlay.hidden = true;
+      if (overlayHome) overlayHome.parent.insertBefore(overlay, overlayHome.next);
       document.removeEventListener("keydown", onKeydown);
       confirmBtn.onclick = null;
       cancelBtn.onclick = null;
@@ -475,6 +477,14 @@ function openModal(config) {
     document.addEventListener("keydown", onKeydown);
 
     overlay.hidden = false;
+    // A <dialog> opened with showModal() lives in the browser's top layer and makes everything outside it inert, so a confirm
+    // opened from inside one (delete a project in the project library) stayed behind it, invisible and unclickable. Inside
+    // the open dialog the overlay is drawn above it and stays usable; finish() puts it back where it was.
+    const openDialog = document.querySelector("dialog[open]");
+    if (openDialog && !openDialog.contains(overlay)) {
+      overlayHome = { parent: overlay.parentNode, next: overlay.nextSibling };
+      openDialog.appendChild(overlay);
+    }
     setTimeout(() => {
       const toFocus = isText ? inputEl : isTextarea ? textareaEl : confirmBtn;
       toFocus.focus();

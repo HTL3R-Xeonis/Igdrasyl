@@ -1477,7 +1477,7 @@ pip install -e ".[test]"
 pytest
 ```
 
-2106 tests, all offline (mocked ESXi/pyvmomi, real local TCP servers
+2110 tests, all offline (mocked ESXi/pyvmomi, real local TCP servers
 standing in for GNS3 consoles/Netmiko targets - no real infrastructure
 needed).
 
