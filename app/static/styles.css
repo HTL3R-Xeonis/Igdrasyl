@@ -2020,14 +2020,14 @@ input:focus, select:focus, textarea:focus {
 #landing-view {
   box-sizing: border-box;
   padding-top: clamp(24px, 7vh, 80px);
-  padding-bottom: clamp(20px, 4vh, 40px);
+  padding-bottom: clamp(48px, 9vh, 96px);
 }
 #landing-header { margin-bottom: clamp(26px, 8vh, 90px); }
 #landing-host-grid { gap: clamp(8px, 1.6vh, 16px); }
 #open-project-library { margin-top: clamp(12px, 3vh, 32px); }
 .landing-section-label { margin-top: clamp(24px, 9vh, 100px); }
 #landing-actions-grid { gap: clamp(10px, 2vh, 20px); }
-#landing-footer-links { margin-top: auto; padding-top: 20px; }
+#landing-footer-links { margin-top: auto; padding-top: clamp(32px, 6vh, 64px); }
 
 /* ===== Connection lost (app/static/connection-monitor.js, error_pages.unavailable_html) - no hover styling on purpose ===== */
 #connection-lost {
