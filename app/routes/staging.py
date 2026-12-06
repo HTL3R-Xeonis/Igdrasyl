@@ -11,7 +11,7 @@ import requests
 from fastapi import HTTPException
 from pydantic import BaseModel
 
-from app import batch_apply, design, staging, template_health
+from app import batch_apply, deploy_guard, design, staging, template_health
 from app.application import app
 from app.live_lock import exclusive
 from app.routes.models import AddLinkRequest, AddNodeRequest
@@ -124,6 +124,8 @@ def staging_diff() -> dict[str, Any]:
 class ApplyConfirmation(BaseModel):
     confirm: bool = False
     review_id: str | None = None
+    # The deploy guard (app/deploy_guard.py): the nodes of the diff may be imported, any other missing VM needs this.
+    confirm_full_deploy: bool = False
 
 
 @app.post("/live/stage/apply")
@@ -138,8 +140,17 @@ def staging_apply(request: ApplyConfirmation) -> dict[str, Any]:
             raise HTTPException(
                 409, "Review the current staged changes before applying them."
             )
-        session.review_id = None
         diff = batch_apply.compute_diff(session.draft, app.state.graph)
+        if (
+            diff.added_nodes or diff.added_links
+        ):  # only these deploy; removals just delete
+            # before the review is used up: after the 409 the same reviewed diff can be applied again with the flag
+            deploy_guard.enforce(
+                app,
+                [added["name"] for added in diff.added_nodes],
+                request.confirm_full_deploy,
+            )
+        session.review_id = None
         results = batch_apply.apply_diff(app, diff)
         applied = all(result["ok"] for result in results)
         if applied:

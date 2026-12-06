@@ -41,7 +41,7 @@ reason until it is reachable, and the app connects by itself afterwards (10 s be
   frontend mount). The FastAPI instance is in `app/application.py`, the startup (topology and GNS3 project resolution, retry
   loop, lifespan, banner state) in `app/startup.py`, and the HTTP endpoints in `app/routes/`, one module per area: `system`
   (health, reload, logs, template status), `auth` (login/logout/`GET /me`), `admin` (admin-only user accounts, AI
-  configuration policy, log summaries, audit log), `live` (topology, nodes, layout, labels, notes, links, capture, serial, start/stop),
+  configuration policy, log summaries, audit log), `live` (topology, nodes, layout, labels, notes, links, capture, serial, start/stop), `vm_snapshots` (snapshots of ESXi VMs),
   `staging` (review/apply staged live edits), `push` (config push), `design` (the offline design canvas and canvas annotations), `projects` (bundles, project library,
   hold/resume, saved configs, deploy), `maintenance` (health check, connectivity test, orphans, GNS3 VM deploy) and
   `host_settings` (settings profiles, host configuration, connections, OVA templates). `app/main.py` imports the route
@@ -49,7 +49,7 @@ reason until it is reachable, and the app connects by itself afterwards (10 s be
 - **Layout of the frontend**: no bundler. The scripts are plain classic scripts that `index.html` loads in a fixed order and
   that share one global scope: `core.js`, `canvas-state.js`, `label-placement.js`, `drawings.js`, `canvas-render.js`,
   `edit-actions.js`, `link-actions-and-capture.js`, `palette-and-screenshot.js`, `import-and-generate.js`,
-  `connection-settings-and-maintenance.js`, `consoles-and-push.js`, `projects.js`, `staging.js`, `snapshots.js`,
+  `connection-settings-and-maintenance.js`, `consoles-and-push.js`, `projects.js`, `staging.js`, `snapshots.js`, `vm-snapshots.js`,
   `info-popover.js`, then `user-menu.js` (each starts with a comment saying what
   it holds). Because of the shared scope the order matters only for code that runs while a file loads; a function defined in a
   later file can be used by a callback at any time. Tests that look at the frontend read all of them in load order
@@ -67,7 +67,10 @@ reason until it is reachable, and the app connects by itself afterwards (10 s be
   menubar's own Home button.
 - GNS3 console embedding: `xterm.js` in the browser, bridged to the
   node's real Telnet console port via a backend WebSocket proxy
-  (`app/console.py`).
+  (`app/console.py`). The node list is asked in a worker thread, the connect to the console port gives up after 10 s
+  ("the console did not answer") instead of waiting for the operating system, a text frame counts as typing, and a device
+  that hangs up closes the tab with "the device closed the console connection". Opening the console of a node again after
+  its connection ended reconnects (like the serial console), it no longer only switches to the dead tab.
 - **Tabs out of the panel**: every console/screen tab can be dragged out of the Console/Screen panel with the left mouse
   button (move at least 8 px, release more than 24 px outside the panel, Escape cancels) to open just that session in its
   own browser window; the **Pop out** button at the right end of the tab row still moves the whole panel (tabs and
@@ -90,6 +93,19 @@ reason until it is reachable, and the app connects by itself afterwards (10 s be
   and a running serial config push (or another console) blocks the connect - the tab then says so. It needs the VM to
   be powered on; if the screen stays empty, press Enter. (An earlier interactive serial console was removed on
   2026-09-22; this one reuses the port setup the config push brought back.)
+- **Terminal size.** A console or serial terminal fits itself to its panel (the browser measures one character cell of
+  xterm.js and resizes the terminal to the columns and rows that fit, again whenever the panel changes size) and reports
+  the size to the server as ONE JSON text frame `{"type":"resize","cols":120,"rows":30}` (1-500 columns, 1-200 rows;
+  typing always travels as binary frames, so only a text frame of exactly this shape is a size, and it is never typed
+  into the device - a client that sends no such frame behaves as before). What the device does with the size: a GNS3
+  console that asks for the window size over Telnet (option NAWS, RFC 1073: `IAC DO NAWS`) gets it as `IAC SB NAWS ...`,
+  and a new one on every resize, **only** with `console.telnet_naws: true` in the host profile's `console` section
+  (default off; `settings.example.yml`, also the checkbox in the host configuration form) and **only** when the device
+  asked - one that never asks gets nothing (GNS3's own Telnet server for IOS/VPCS/QEMU nodes may well never ask).
+  The serial line is **not** told its size: that could only be done by typing `stty cols N rows M` into it, which would
+  land in a login or password prompt, a running program or a half-typed command, and shows up in the shell history - run
+  it yourself in the serial tab if a full-screen program wraps wrongly. A browser can turn the fitting off with
+  `localStorage["ginnungagap.terminalFit"] = "off"` (the terminal then stays 80 x 24).
 - VM screens: vSphere's own built-in WebMKS console-ticket API (not a
   VM-side `RemoteDisplay.vnc.*` setting - that approach was tried and
   hit a dead end on this project's infrastructure, see
@@ -108,10 +124,15 @@ reason until it is reachable, and the app connects by itself afterwards (10 s be
   resized once to, the VM's real resolution (capped to the monitor). A dropped connection is retried for about two
   minutes (0.3 s, 1, 2, 3, 5, 8, 13, 20, 30, 30 s - enough to outlast a restart of the app or a short network outage);
   meanwhile the last picture stays on screen, fitted to the viewport, with "Reconnecting (attempt n of 10)" and the
-  reason above it. A refusal that another attempt cannot change (1008: no such VM, or not powered on) stops at once;
+  reason above it. A refusal that another attempt cannot change (1008: no such VM, not powered on, or suspended - the text then says
+  "resume it (power it on), then open the screen"; opening a screen never changes the VM's power state, but the hint carries a **Resume VM** button that wakes it up through the node's Start call and then opens the screen) stops at once;
   then, and after the last attempt, the reason and a **Reconnect** button are shown over the picture. (Before
   2026-12-02 it gave up after 8 attempts 300 ms apart, ~3 s, and left a frozen picture at the size of the panel it was
-  taken in.) ESXi offers no remote resize of the guest resolution (no
+  taken in.) The reason of a refusal also arrives through the gateway: the gateway's bridge forwards the close code and
+  text of the backend (before, a 1008 "must be powered on" became a plain 1000 there, so the viewer retried for two minutes
+  instead of stopping), a backend that cannot be reached closes the socket with 1011 and a reason instead of an HTTP 403
+  without text, and every close reason is cut to the 123 bytes a close frame can carry (a longer one made the browser
+  report 1006 and no text). A viewer that could not be loaded now offers **Reconnect** like any other final state. The Push tab shows a refused request (HTTP 422) as one readable line naming the field instead of the raw validation list. ESXi offers no remote resize of the guest resolution (no
   ExtendedDesktopSize, checked live) and sends mostly lossless rectangles, so a blurry picture is always browser
   scaling - the zoom in the toolbar says how much.
 - Node status (`GET /nodes`, polled by the page): the power state of all ESXi VMs comes from ONE read of the host's VM
@@ -624,7 +645,17 @@ rotation as the main log (`app/log_store.py`'s `LineLimitedFile`), its own
 file (`TOPOLOGYOPERATOR_AUDIT_LOG_FILE`, default `audit.log`). A write
 failure never breaks the action it's recording - it's logged to the regular
 log instead. Backend-side actions (config push, node/link add/remove,
-project deploy) are out of scope for this first pass.
+project deploy) are out of scope for this first pass; the exception are the VM snapshot events (`vm_snapshot_*`, see "VM snapshots").
+
+The audit log section can be narrowed and exported: an event list, a username box and a free-text search (event name, user or
+detail, case-insensitive) filter the table, and **Export CSV** downloads every retained event that matches the same filters
+(`GET /admin/audit-log?event=&username=&search=&limit=` - `limit` default 200, at most 5000; `GET /admin/audit-log/events` lists the
+event names the log holds; `GET /admin/audit-log/download` is the CSV with UTC times, formula-looking cells defused). All three
+are admin-only, on the gateway and in a single-process install.
+
+The user list in the admin panel has a **Last sign-in** column: the time of the account's latest `login_success` in the audit log
+(`GET /admin/users` carries it as `last_login`, `null` = none retained - the log is bounded, so an old sign-in can be gone).
+Display only, nothing is stored extra.
 
 On the gateway's "choose a server" page, each tile also shows who's
 currently routed to that backend (`app/backend_presence.py`, in-memory only,
@@ -676,6 +707,13 @@ the live canvas gets the same except where a change would touch real VMs.
 - **Delete** key deletes the selection (or the selected drawing).
 - **Find node** (Ctrl+F): type part of a name, role or image, Enter centres the view
   on it and selects it.
+- **Align / distribute** (Edit menu, two or more nodes selected; distribute needs three): Align Left / Centre / Right / Top /
+  Middle / Bottom move the selection to the outermost coordinate (or the middle of the occupied range); Distribute
+  Horizontally / Vertically keep the two outermost nodes and space the others evenly. Only layout positions change (never a
+  real VM), it is one undo step, and an already aligned selection changes nothing.
+- **Device list** (Export > Device List (CSV)): one row per device - name, role, image, environment, live status and every
+  link as `interface -> peer (peer interface)` - as a UTF-8 CSV for a spreadsheet; cells that start with `=`, `+`, `-` or `@`
+  get a leading apostrophe so a spreadsheet never runs them as formulas.
 - **Nodes menu** (live): Start All / Stop All / Reload All.
 - **Link conditions** (live, link popup): delay + jitter, packet loss, corruption and
   suspend, applied to the running GNS3 link (its "filters"); an impaired link is drawn
@@ -796,6 +834,21 @@ after deploy and resume** makes the app push them by itself - right after the de
 deployment bundle) and after a **Resume** from hold. Endpoints: `GET/PUT /project/configs` (the active host's project) and
 `GET/PUT /projects/{id}/configs`; limits: 200 devices, 10 000 commands per device, 4000 characters per command, 8 MB.
 
+**A push from the API** (`POST /config-push`, `POST /config-push/jobs`) gets the same limits (422 for no device, a device
+without commands, more than 10 000 commands, a command over 4000 characters or with a NUL byte), and only one push runs at
+a time: a direct push while a job (or a connectivity test) runs answers 409 like a second job. `GET /config-push/jobs/current`
+returns the running job's progress (404 when none runs) - the Push tab uses it to show a push again after a page reload, and
+when **Push** is refused because one runs. A device object's `username` and `password` go together (one alone is a 422;
+neither = the template catalog's account). While the page follows a job it survives up to 10 failed polls in a row (a
+restarting gateway); a job the server no longer knows (404) ends the display with a pointer to the Push history.
+
+How a device's result reads: a device that could not be reached says no command ran; a push that stopped part-way says "Stopped
+after n of m commands"; a very long push (over 300 commands) lists the failed commands and the last 50 and says so. A serial
+line or GNS3 console that breaks half way keeps the commands that already ran in the result. On a VM with guest operations,
+a command is given 60 s: when it takes longer (or the guest goes away while it runs, e.g. `reboot`), the result says "timed out
+after 60 s ... may still be running" / "lost contact with the guest" - and such a first command is NOT run again by the waiting
+push (it is only repeated when nothing could be started). Output beyond 20 000 characters keeps its end, where the error is.
+
 **Insert snippet…** appends a saved snippet to one device in the editor. It preserves other devices and options such as
 `via` on the target. Review the combined commands before choosing **Push** or **Save to project**. Manage the library
 through `GET /config-snippets` (list), `GET/PUT/DELETE /config-snippets/{name}` (read, create/update, delete).
@@ -909,6 +962,8 @@ one request, for short lists.) A very long result is shortened to the failed com
 resume. It shows the outcome and per-device command counts without storing the commands, their output, or login details.
 `GET /config-push/audit?limit=10` returns the latest ten runs. History persists in the separate `push_audit.jsonl` file
 (`TOPOLOGYOPERATOR_PUSH_AUDIT_FILE`); the oldest entries are dropped once the cap is reached.
+`GET /config-push/audit/download` is the same history as CSV (UTC times, formula-looking cells defused; the **Export CSV** link next
+to History in the Push tab) - the same columns as the table, still without commands, output or logins.
 
 **The push solves what it can by itself.** A device that is still booting (nothing reachable yet, no command run) is retried
 every 15 s for up to **15 minutes** - for pushes started by hand too (`"wait_seconds": 0` in the request: try once; up to 3600);
@@ -916,6 +971,15 @@ the job's status lists the devices it is waiting for (`waiting_for`; the tab sho
 press, a VM that ESXi suspended is resumed, and a device that raises something unforeseen ends only its own entry - the others
 still run. When it still cannot get in it says why instead of dumping a fault: no VMware Tools / stuck before the OS starts
 (look at the VM's screen), or a GNS3 VM whose CPU is at 95 % or higher (too few vCPUs - its router/switch images never finish booting).
+
+The wait budget (`wait_seconds`) counts **per group**: the push runs in groups (routers, switches and firewalls first, the VMs
+afterwards), and every group gets the full budget for its own devices that are still booting - a group that waited 14 minutes
+no longer leaves the next one a single minute.
+
+**Longer commands.** A device entry takes an optional `"command_timeout"` (whole seconds, 1 to 3600): how long one guest call
+may run before the push gives up on it. Without it a call has 60 s as before; a package installation or a Windows feature
+install needs more. It applies to every guest-operations call of that device; a batch (below) gets the value times the number
+of its commands. Over 3600 or below 1 the request is refused with the field named.
 
 **How a device is reached**
 - GNS3 consoles (routers, VPCS): Telnet through Netmiko. No login is attempted - a console that asks for one fails.
@@ -955,6 +1019,48 @@ Windows is not supported. A device stops at its first failing command, the other
 - **The device's own shell**: `"native_shell": true` in the object enters Cisco IOS global configuration mode before the commands
   and leaves it afterwards, and runs Windows commands in PowerShell; every other device gets the commands verbatim (the AI
   drafts use this, see Generate with AI).
+
+**Batch mode for guest operations (`config_push.batch_guest_ops`, off by default).** A guest-operations call costs a fixed
+time whatever it runs (measured on the lab: about 5.3 s on Rocky 9.2, about 1.5 s on Windows 10): 20 commands one by one
+took 106 s, the same 20 in one call 5 s. With `config_push.batch_guest_ops: true` in the host profile (`settings.example.yml`;
+also the checkbox in the host configuration form) the push of an ESXi VM runs consecutive ordinary commands as ONE script in
+one call (`app/guest_batch.py`), at most 25 commands / 12 000 characters of script per call. The result per command stays
+the same: output and exit code, taken from marker lines with a random token that the script prints around each command and
+that never reach the displayed output. Every command runs as its own `bash -c`, as before (no shared `cd`/variables). The
+rules stay: without `continue_on_error` the script stops itself after the first failing command (the later ones do not
+run), `@reboot` / `@wait-reboot` are steps of their own (a batch ends before one and starts anew after it), progress is
+reported per command. The 20 000-character output limit of a guest call is shared by the commands of a batch (unused share
+passes on to the next); a command with more output is cut with a visible `[output cut: ...]` note. If the call could not
+start, or the script printed nothing at all, the commands run one by one as before; if it is unknown whether they ran (the
+output could not be read, the call timed out, the script ended inside a command) the push reports an error and does **not**
+run them again - commands are not idempotent. Windows VMs have a switch of their own, see below.
+
+**Batch mode for Windows VMs (`config_push.batch_guest_ops_windows`, off by default, independent of the Linux switch).**
+The same idea for a Windows guest (1.5 s per call): with `config_push.batch_guest_ops_windows: true` (profile, form
+checkbox, `settings.example.yml`) consecutive ordinary commands of a Windows VM run as ONE PowerShell script in one call
+(at most 25 commands / 8 000 characters of script per call; a longer command is a call of its own). `powershell.exe` is
+started directly with `-EncodedCommand` (not through `cmd.exe`, whose command line stops at 8191 characters; the encoded
+script may have 30 000 characters of the 32 767 Windows allows) and writes the same marker lines as the Linux script into a
+file in the guest, which is fetched like any output and deleted. Every command runs on its own: with `"native_shell": true`
+as PowerShell code in a script block of its own (variables do not leak into the next command), otherwise as `cmd.exe` code
+through a temporary `.cmd` file run by `cmd.exe /d /c` (the same as one call per command, no quoting problem). Exit code per
+command: for PowerShell `0` when its last statement succeeded (`$?`), otherwise the native exit code (`$LASTEXITCODE`) or 1;
+for cmd the exit code of `cmd.exe`. Output is read in the console's OEM code page and written as UTF-8, so umlauts arrive
+intact. Rules as in the Linux batch: stops itself after the first failing command unless `continue_on_error`, `@reboot` /
+`@wait-reboot` are steps of their own, progress per command, a batch whose result is unknown is never run again, a script
+that printed nothing is run one command at a time. **Not verified on a real Windows guest yet** (PowerShell is not installed
+where the tests run): the tests check the script text, the planning, the parsing and the push around it with a fake guest.
+
+**Error texts of console devices (`config_push.telnet_error_markers`, off by default).** A GNS3 console answers with text and
+no exit code, so a push can only call a command failed by a text the device prints for a rejected command. Cisco IOS has four
+such texts always (`% Invalid`, `% Incomplete`, `% Unrecognized`, `% Ambiguous`, unchanged). With
+`config_push.telnet_error_markers: true` a command also fails (and, without `continue_on_error`, ends the device's list) when
+its output contains, per image family (`app/telnet_markers.py`, the image name decides: "Cisco IOS" or "VPCS"), IOS:
+`% Unknown command`; VPCS: `Bad command:` and `) not reachable` (a ping that got no ARP answer: `host (10.0.0.9) not
+reachable`). The texts are narrow on purpose - a missed failure is possible, a false one should not be. The result says
+`[marked as failed: the output contains '...']` after the output. `config_push.telnet_extra_error_markers` (a list in the
+profile, one per line in the form; not case-sensitive, at most 50 of 200 characters) adds your own texts for every console
+device; they need the switch too. The VPCS texts are from the VPCS source, not measured on a console here.
 
 **Restarting a device in the middle of a push.** Two lines in a device's command list are not sent but steer the push:
 `@reboot [seconds]` restarts the device, waits until it is back and then carries on with the next commands;
@@ -1033,6 +1139,81 @@ routes and the "waiting for another change to the lab" phase work for all three 
 - After a successful add to a **running** VM the page says that the guest has to detect the new card: Windows and most Linux
   systems do it on their own, otherwise `echo 1 > /sys/bus/pci/rescan` as root in the guest; the card gets no IP address. A stopped VM
   gets no hint.
+
+## Deploy guard: a change never imports another host's VMs by surprise
+
+Two host profiles can select the same library project, so its topology file is shared state (see "Selecting a project
+independently"). On 2026-12-06 one node added on host B made the Builder deploy the whole file to host B and import seven VMs that
+only existed on host A, before it was aborted. Every live change that ends in an *incremental deploy of the whole graph* is now
+checked first (`app/deploy_guard.py`): **add node, add interface, remove interface, add link**, and the **apply of staged
+changes** when it contains a new node or link (removing a node or link only deletes, it deploys nothing, so it is not guarded;
+a project import or library deploy is a deliberate deploy of everything and has its own preview).
+
+- The guard reads the topology file fresh (not the graph this process loaded earlier - the other host may have added to the
+  file since) and the host's VM list in one read (`vm_table()`), and names every **ESXi VM of the file the host has no VM for**.
+  A VM counts as present when a VM with its name or an auto-renamed duplicate exists (`PC4 (11)`, `PC4_1`, `PC4 2`) - the
+  Builder's own rule for skipping an import. GNS3-native nodes are not counted (they are created in GNS3, not imported).
+- The node the action itself adds is no surprise. If anything else would be imported the request is refused with **409**
+  `{"needs_confirmation": true, "would_import": ["PC1", ...], "message": "...", "shared_with"?: [...]}` and nothing is touched.
+  `"confirm_full_deploy": true` in the JSON body (`?confirm_full_deploy=true` for `DELETE .../interfaces/...`, and in the body of
+  `POST /live/stage/apply`) goes through. The guard is always on; the flag is the way through. For a background add or interface
+  change the 409 comes on the request, before any job exists; an invalid name or an unsuitable node still gets its own 400/404.
+- The page asks the question itself: a dialog "This also imports N VMs on this host: ..." with **Proceed** / **Cancel**; Proceed
+  repeats the call with the flag, Cancel changes nothing. (A staged apply keeps its review: after the 409 the same reviewed diff
+  can be applied again with the flag.)
+- `GET /deploy-check?adds=<node name>` is the read-only version of the same check: `{"checked", "needs_confirmation",
+  "would_import", "missing"}` plus `message`/`shared_with` when there is something to confirm, or `reason` when `checked` is false.
+- **When the host's state cannot be read** (ESXi down, login refused, topology file unreadable) the guard lets the change through,
+  logs a warning ("could not tell which VMs this host lacks") and `deploy-check` says `"checked": false` with the reason: the
+  deploy that follows needs the same host and file and fails by itself before importing anything, and a refusal that names no VM
+  would only lock the canvas while ESXi is unreachable, with nothing for the user to confirm. It fails closed only where it
+  knows - the host answered and VMs are missing.
+
+## VM snapshots
+
+An ESXi VM can be snapshotted from the app (a GNS3 node - VPCS, IOSv, ... - cannot: the answer is 400 "only ESXi virtual
+machines can be snapshotted"). Click the VM: **Snapshots...** in its popup (only for ESXi VMs of the live lab) opens a dialog with
+the snapshot tree (indented, age, *current* marked, memory/quiesce/expiry noted), **Revert** and **Delete** per entry and the create
+form: name (required), description, **With memory** (the VM is paused for a moment while ESXi writes its memory, the snapshot is
+bigger), **Quiesce** (VMware Tools flush the guest's file systems first - they must be running, otherwise it is refused with a
+sentence instead of letting ESXi fail; not combinable with memory) and **Keep for N days** (empty = keep). The default is a
+crash-consistent snapshot: no memory, no quiesce. **Nodes > Snapshot all VMs...** opens the same form for every ESXi VM of the
+topology. (`app/vm_snapshots.py`, `app/vm_snapshot_jobs.py`, `app/routes/vm_snapshots.py`, `app/static/vm-snapshots.js`;
+unrelated to the design checkpoints of `app/project_snapshots.py`.)
+
+- **Questions are asked inside the dialog** (a real `<dialog>` covers the app's own confirm overlay). Revert: everything since the
+  snapshot is lost; with memory the VM ends up running, without it powered off. Delete: nothing of the current state is lost (the
+  changes are merged into the disk); a snapshot with children asks whether to keep or remove them too.
+- **After a revert** the VM's network adapters are compared with the topology's interfaces (port group `<node>_<interface>` or the
+  interface's VLAN name, `app/guest_nics.py port_group_of`): a revert also restores the adapters it had back then, so an interface
+  added or removed since makes the file and the VM disagree. The result then carries `warnings` and `verify_suggested`, and the
+  dialog offers **Run health check** (the existing Health Check). The result also names the VM's real power state.
+- **Warnings** on the list: three or more snapshots, or one older than seven days (delta disks slow the VM and fill the datastore).
+- **Jobs.** Create, revert, delete and the group snapshot run as background jobs: `202 {"job_id"}`, then `GET /snapshot-jobs/{id}`
+  (`status` running/done/error, `percent` from the vSphere task, `phase` queued/working, `result`, `warnings`, `error` +
+  `error_status`); `GET /snapshot-jobs/current` is the running one. A group job reports one result per VM (`ok`/`error`), goes on
+  after a failing VM, and is an error only when no VM could be done. A vSphere task is waited for at most 30 minutes (then the
+  message says the task may still run on the host); faults are turned into sentences without stack traces or datastore paths.
+- **Refused with 409** while: another snapshot job runs (one at a time - the job holds the lab lock `app/live_lock.py`, so a deploy,
+  a new node or a hold/resume cannot rename or re-wire a VM in the middle of its revert, and a snapshot cannot start in the middle
+  of one), another change to the lab holds that lock, the project is on hold (`app/holds.py`), a config push job pushes into that VM
+  (or a connectivity test runs), or the VM is claimed by the expiry sweep. 400: GNS3 node, bad name, memory + quiesce, quiesce
+  without running Tools, keep days outside 1-365. 404: no such node, VM missing on the host, no such snapshot.
+- **Who.** Same rules as stop/reload: logged in; a `readonly` account may read the list but every POST/DELETE answers 403. The
+  gateway has no snapshot routes of its own; the proxy forwards them to the backend like every other path (its 300 s read timeout is
+  why the actions are jobs).
+- **Audit log** (`app/audit_log.py`; events `vm_snapshot_created`, `vm_snapshot_reverted`, `vm_snapshot_deleted`,
+  `vm_snapshot_group_finished`, `vm_snapshot_expired_removed`, `vm_snapshot_failed`; user, VM, snapshot name). Written by the
+  backend process into its `TOPOLOGYOPERATOR_AUDIT_LOG_FILE`: in a gateway install the admin panel shows them only when the backend
+  writes to the same file as the gateway.
+- **Expiry.** "Keep for N days" stores `[ginnungagap-expires=2026-12-20T10:00:00Z]` (UTC) as the LAST line of the snapshot's
+  description (the list shows it as "expires", not as text; a marker-looking line typed by a user is dropped). With
+  `snapshots.auto_expire: true` in the host profile (`settings.example.yml`, a checkbox of the host configuration form; default
+  **off**) a background thread (`app/snapshot_expiry.py`, started with the app, first pass after 2 minutes, then every 15 minutes,
+  skipped while the lab lock is taken, an exception ends only that pass) removes the snapshots of the topology's ESXi VMs that carry
+  the marker as their last line with a valid date that has passed. A snapshot without the marker, made elsewhere, with an unreadable
+  date or the marker anywhere but last is **never** touched. Each removal is one audit entry (user `system`); children of a removed
+  snapshot stay. VMs that are not part of the loaded topology are not swept.
 
 ## Staging several live edits
 
@@ -1126,6 +1307,16 @@ no topology path. Mjonyr's global settings
 are populated from the selection only at startup, so project changes use the
 same restart flow as host changes. Import and live edits require a selected project.
 
+**A project selected for several hosts is shared.** The selection store maps host -> project, the topology file belongs to the
+project: two hosts with the same project edit and deploy the same file. `PUT /settings-profiles/{filename}/project` and `GET`
+therefore answer `shared_with: [profile filenames]` - the *other* hosts that have the same project (empty when none), and
+`GET /health` carries the same list for the active host, `POST /design/project/{id}/open` too (opening a project selects it for the
+host). The project dialog shows "This project is also selected for host(s) X, Y. They share one topology file: a change made here
+changes it for them too, and deploying it here imports every VM of it that this host does not have." under its status line (for the
+saved project only; it disappears while the picker shows another one), and while a shared project is loaded a small badge
+"Shared project: also selected for ..." sits in the top bar and the full sentence in the Info menu (no hover effects). Live
+changes are additionally protected by the deploy guard, see "Deploy guard".
+
 ## Endpoints
 
 - `GET/POST /login`, `POST /logout`, `GET /me` - session login/logout and the
@@ -1143,7 +1334,7 @@ same restart flow as host changes. Import and live edits require a selected proj
 - `GET/PUT /admin/ai-config` - admin-only AI configuration switch.
 - `GET /admin/updates`, `POST /admin/updates/check`, `POST /admin/updates/apply` - admin-only update section of the appliance
   (see Updates above): the state, a request to look for a release, a request to install exactly the confirmed one.
-- `GET /admin/audit-log` - admin-only named security/admin events (see Accounts above).
+- `GET /admin/audit-log` (filters `event`, `username`, `search`, `limit`), `GET /admin/audit-log/events`, `GET /admin/audit-log/download` (CSV) - admin-only named security/admin events (see Accounts above).
 - `POST /admin/logs/summarize` - admin-only AI summary of the last 2,000 log
   lines (see Accounts above); `GET /logs/download` remains open to every
   signed-in user, unchanged.
@@ -1160,7 +1351,10 @@ same restart flow as host changes. Import and live edits require a selected proj
   inspect and start a library deployment. The start endpoint requires that host
   and project to be active after any required restart.
 - `GET/PUT /settings-profiles/{filename}/project`: independent host selection;
-  PUT accepts a managed library `project_id` only.
+  PUT accepts a managed library `project_id` only. Both answer `shared_with` (the other hosts with the same project).
+- `GET /deploy-check?adds=<node>`: read-only deploy guard check (which ESXi VMs this host lacks); the live add/link/interface
+  routes and `POST /live/stage/apply` answer 409 `{"needs_confirmation": true, "would_import": [...]}` unless
+  `confirm_full_deploy` is true, see "Deploy guard".
 - `GET/PUT /settings-profiles/{filename}/connections`, `POST /host-config/create`:
   host settings; the optional `secrets` body field (`esxi_password`,
   `gns3_password`) is write-only - GET returns `passwords_set` (booleans) only.
@@ -1201,6 +1395,8 @@ same restart flow as host changes. Import and live edits require a selected proj
 - `GET /templates`, `POST /nodes`, `DELETE /nodes/{name}`, `POST
   /links`, `DELETE /links/{node1}/{node2}[?if1=..&if2=..]` - live add/remove.
 - `POST /nodes/{name}/start`, `.../stop`, `.../reload` - node lifecycle.
+- `GET /nodes/{name}/snapshots`, `POST /nodes/{name}/snapshots`, `POST /nodes/{name}/snapshots/{id}/revert`, `DELETE /nodes/{name}/snapshots/{id}?remove_children=`,
+  `POST /snapshots/group`, `GET /snapshot-jobs/current`, `GET /snapshot-jobs/{job_id}` - VM snapshots of ESXi VMs, see "VM snapshots" above.
 - `GET /nodes/{name}/serial`, `POST /nodes/{name}/serial/enable` - the ESXi
   VM serial port setup "Serial console agent" above needs; `WS
   /ws/serial/{name}` is the terminal connection itself, once enabled.
@@ -1281,7 +1477,7 @@ pip install -e ".[test]"
 pytest
 ```
 
-1065 tests, all offline (mocked ESXi/pyvmomi, real local TCP servers
+2106 tests, all offline (mocked ESXi/pyvmomi, real local TCP servers
 standing in for GNS3 consoles/Netmiko targets - no real infrastructure
 needed).
 

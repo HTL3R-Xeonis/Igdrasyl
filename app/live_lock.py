@@ -48,3 +48,8 @@ def try_exclusive() -> Iterator[bool]:
     finally:
         if got:
             _LOCK.release()
+
+
+def is_busy() -> bool:
+    """True while some change to the lab holds the lock (a hint for refusing up front - the lock itself is what protects)."""
+    return _LOCK.locked()

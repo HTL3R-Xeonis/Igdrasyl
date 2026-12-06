@@ -18,6 +18,7 @@ from src.settings import Settings
 
 from app import esxi_serial
 from app.tcp_bridge import bridge
+from app.ws_bridge import clip_reason
 
 router = APIRouter()
 
@@ -34,7 +35,7 @@ async def serial_console_proxy(websocket: WebSocket, node_name: str) -> None:
     try:
         state = await asyncio.to_thread(esxi_serial.status, app, node_name)
     except esxi_serial.SerialSetupError as exc:
-        await websocket.close(code=1008, reason=str(exc)[:120])
+        await websocket.close(code=1008, reason=clip_reason(str(exc)))
         return
     except Exception as exc:  # pyvmomi / network errors while reading the VM
         logger.warning(

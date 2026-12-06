@@ -110,6 +110,7 @@ function showTab(name, { loadConfigs = true } = {}) {
       if (loadConfigs) loadProjectConfigs(true);
     }
     else loadPushHistory();
+    resumeRunningPush(); // a push started before a reload keeps showing its progress
   }
   if (name === "logs") startLogsAutoRefresh(); else stopLogsAutoRefresh();
 }
@@ -209,6 +210,23 @@ document.getElementById("logs-clear-btn").addEventListener("click", async () => 
 });
 document.getElementById("logs-auto-refresh").addEventListener("change", () => startLogsAutoRefresh());
 
+// Lines under a device's header that say what the command list below it does NOT show: a push that never reached the
+// device, one that stopped part-way, one so long that only the failed commands and the last ones are listed.
+function pushResultNotes(result) {
+  const notes = [];
+  const total = result.total_commands || 0;
+  const executed = result.executed || 0;
+  if (result.not_ready) {
+    notes.push("The device could not be reached - no command ran. Nothing was changed on it.");
+  } else if (!result.ok && executed > 0 && executed < total) {
+    notes.push(`Stopped after ${executed} of ${total} commands - the other ${total - executed} did not run.`);
+  }
+  if (result.truncated) {
+    notes.push(`A long push: only the failed commands and the last ones are listed (${(result.commands || []).length} of ${executed} that ran).`);
+  }
+  return notes;
+}
+
 function renderPushResults(deviceResults) {
   const resultsEl = document.getElementById("push-results");
   resultsEl.replaceChildren();
@@ -234,6 +252,12 @@ function renderPushResults(deviceResults) {
       err.style.color = "var(--bad)";
       err.textContent = result.error;
       box.appendChild(err);
+    }
+    for (const note of pushResultNotes(result)) {
+      const line = document.createElement("div");
+      line.style.cssText = "padding:4px 10px;color:var(--dim);font-size:12px";
+      line.textContent = note;
+      box.appendChild(line);
     }
     for (const c of result.commands || []) {
       const row = document.createElement("div");
@@ -653,35 +677,87 @@ document.getElementById("push-editor-tab").addEventListener("click", () => showP
 document.getElementById("push-history-tab").addEventListener("click", () => showPushHistory(true));
 document.getElementById("push-history-refresh").addEventListener("click", loadPushHistory);
 
+// How many polls in a row may fail before a followed push is given up as lost. The push runs on the server and is not
+// affected by the page: a restart of the gateway or a short network gap used to end the display ("Lost the push job")
+// while the push went on unseen.
+const PUSH_POLL_MAX_FAILURES = 10;
+// "retry" or "stop" after a failed poll: a job the server no longer knows (404, e.g. the app was restarted) never comes
+// back; anything else - a dropped connection, a 502 while the gateway restarts - is tried again.
+function pushPollFailureAction(failures, status) {
+  if (status === 404) return "stop";
+  return failures >= PUSH_POLL_MAX_FAILURES ? "stop" : "retry";
+}
+
 // Follows a config push job (POST /config-push/jobs) until it ends: per-device progress
 // while it runs, the full per-device results afterwards.
+let pushJobBeingFollowed = false;
 async function followPushJob(jobId) {
   const resultsEl = document.getElementById("push-results");
-  for (;;) {
-    let body;
-    try {
-      const resp = await fetch(`/config-push/jobs/${jobId}`);
-      body = await resp.json();
-      if (!resp.ok) throw new Error(body.detail || resp.status);
-    } catch (err) {
-      resultsEl.textContent = `Lost the push job: ${err.message || err}`;
-      return null;
+  pushJobBeingFollowed = true;
+  let failures = 0;
+  try {
+    for (;;) {
+      let body;
+      let status = 0;
+      try {
+        const resp = await fetch(`/config-push/jobs/${jobId}`);
+        status = resp.status;
+        body = await resp.json();
+        if (!resp.ok) throw new Error(body.detail || resp.status);
+      } catch (err) {
+        failures += 1;
+        if (pushPollFailureAction(failures, status) === "stop") {
+          resultsEl.textContent = status === 404
+            ? "The push job is gone (the app was restarted while it ran). The Push history shows what was pushed."
+            : `Lost the push job: ${err.message || err}. It may still be running - the Push history shows what was pushed.`;
+          return null;
+        }
+        resultsEl.textContent = `No answer from the server (${failures} of ${PUSH_POLL_MAX_FAILURES}), trying again…`;
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        continue;
+      }
+      failures = 0;
+      if (body.status === "running") {
+        renderPushProgress(body);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      if (!document.getElementById("push-area").hidden && !document.getElementById("push-history").hidden) {
+        loadPushHistory();
+      }
+      if (body.status === "error") {
+        resultsEl.textContent = `The push failed: ${body.error}`;
+        return null;
+      }
+      renderPushResults(body.results);
+      return body.results;
     }
-    if (body.status === "running") {
-      renderPushProgress(body);
-      await new Promise((resolve) => setTimeout(resolve, 1000));
-      continue;
-    }
-    if (!document.getElementById("push-area").hidden && !document.getElementById("push-history").hidden) {
-      loadPushHistory();
-    }
-    if (body.status === "error") {
-      resultsEl.textContent = `The push failed: ${body.error}`;
-      return null;
-    }
-    renderPushResults(body.results);
-    return body.results;
+  } finally {
+    pushJobBeingFollowed = false;
   }
+}
+
+// Picks up a push that is already running (started before a page reload, or from another browser) and shows its
+// progress. false when none runs or one is being followed here already.
+async function resumeRunningPush() {
+  if (pushJobBeingFollowed) return false;
+  let current;
+  try {
+    const resp = await fetch("/config-push/jobs/current");
+    if (!resp.ok) return false;
+    current = await resp.json();
+  } catch (err) {
+    return false;
+  }
+  const button = document.getElementById("push-btn");
+  button.disabled = true;
+  try {
+    renderPushProgress(current);
+    await followPushJob(current.job_id);
+  } finally {
+    button.disabled = false;
+  }
+  return true;
 }
 
 // The line shown while a push waits for devices that are still booting (job.waiting_for,
@@ -726,6 +802,19 @@ function renderPushProgress(job) {
   }
 }
 
+// The text of an error answer's `detail`: a plain message as it is, a list of validation problems (a 422 - e.g. more than
+// 10 000 commands, or a username without password) as one sentence each (joined by "; "), without the library's "Value error, " prefix.
+function pushErrorText(detail) {
+  if (typeof detail === "string") return detail;
+  if (!Array.isArray(detail)) return JSON.stringify(detail);
+  const lines = detail.map((item) => {
+    const message = String((item && item.msg) || JSON.stringify(item)).replace(/^Value error, /, "");
+    const where = Array.isArray(item && item.loc) ? item.loc.filter((part) => part !== "body" && part !== "devices").join(" / ") : "";
+    return where && !message.startsWith(where) ? `${where}: ${message}` : message;
+  });
+  return lines.join("; ");
+}
+
 document.getElementById("push-btn").addEventListener("click", async () => {
   const resultsEl = document.getElementById("push-results");
   let devices;
@@ -746,7 +835,9 @@ document.getElementById("push-btn").addEventListener("click", async () => {
     });
     const body = await resp.json();
     if (!resp.ok) {
-      resultsEl.textContent = `Couldn't start the push: ${typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail)}`;
+      // 409: a push is running already - show that one instead of only saying so
+      if (resp.status === 409 && await resumeRunningPush()) return;
+      resultsEl.textContent = `Couldn't start the push: ${pushErrorText(body.detail)}`;
       return;
     }
     await followPushJob(body.job_id);

@@ -1964,6 +1964,40 @@ input:focus, select:focus, textarea:focus {
   overflow: auto;
 }
 #health-check-dialog h3 { margin-top: 0; }
+
+/* VM snapshots (app/static/vm-snapshots.js) - no hover styling of its own */
+#vm-snapshots-dialog {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  width: min(680px, 92vw);
+  max-height: 85vh;
+  overflow: auto;
+  padding: 18px 20px;
+}
+#vm-snapshots-vm { margin: 0 0 8px; color: var(--dim); }
+#vm-snapshots-warnings { margin: 0 0 8px; padding-left: 20px; color: var(--warn); font-size: 12px; }
+#vm-snapshots-list { list-style: none; margin: 0 0 12px; padding: 0; max-height: 260px; overflow-y: auto; }
+.vm-snapshot-row { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-bottom: 1px solid var(--border); box-sizing: border-box; }
+.vm-snapshot-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.vm-snapshot-row.current .vm-snapshot-text strong::before { content: "\25B8  "; color: var(--accent); }
+.vm-snapshot-facts, .vm-snapshot-description { color: var(--dim); font-size: 12px; }
+.vm-snapshot-description { white-space: pre-wrap; }
+#vm-snapshot-form { display: flex; flex-direction: column; gap: 8px; }
+#vm-snapshot-form input[type="text"], #vm-snapshot-form input:not([type]) {
+  box-sizing: border-box; width: 100%; background: var(--bg); color: var(--text);
+  border: 1px solid var(--border); border-radius: 4px; padding: 7px 9px;
+}
+.vm-snapshot-option { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+#vm-snapshot-keep { width: 80px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; }
+#vm-snapshot-submit { align-self: flex-start; }
+#vm-snapshots-confirm-text { white-space: pre-wrap; }
+#vm-snapshots-confirm-buttons, #vm-snapshots-footer { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+#vm-snapshots-footer { justify-content: flex-end; }
+#vm-snapshots-status { min-height: 1.2em; margin: 8px 0 0; font-size: 12px; color: var(--dim); }
+#vm-snapshots-status.vm-snapshots-error { color: var(--bad); }
+#vm-snapshots-result { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 5px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #health-check-failures { padding-left: 22px; }
 #health-check-failures li { margin: 10px 0; overflow-wrap: anywhere; }
 #health-check-actions { white-space: pre-wrap; }
@@ -2062,3 +2096,10 @@ body.design-mode #menubar-mode-badge { color: var(--mode-frame); border-color: v
 .dialog-title-row > h3, .dialog-title-row > h4 { margin: 0; }
 .dialog-title-row .info-row.inline { margin-left: 0; }
 /* ===== end info icons ===== */
+
+/* A project that several hosts have selected shares one topology file: a persistent hint beside the menus, the full text in the
+   Info menu and in the project dialog (no pointer effects, no tooltip). */
+#project-shared-hint { margin-left: 12px; padding: 2px 8px; font-size: 11px; font-weight: 600; color: var(--warn, #f2c230); border: 1px solid currentColor; border-radius: 4px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#project-shared-hint[hidden], #project-shared-line[hidden], #project-selection-shared[hidden] { display: none; }
+#project-shared-line { white-space: normal; max-width: 320px; color: var(--warn, #f2c230); }
+#project-selection-shared { margin: 0 0 8px; font-size: 12px; color: var(--warn, #f2c230); }

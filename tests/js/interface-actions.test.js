@@ -56,6 +56,7 @@ function load(overrides = {}) {
     ...overrides,
   };
   const code = [
+    slice("core.js", "const DEPLOY_GUARD_LIST_LIMIT", "// GET a JSON document"),
     slice("palette-and-screenshot.js", "const NODE_JOB_TEXT", "function formatElapsedSeconds"),
     slice("edit-actions.js", "const ESXI_MAX_ADAPTERS", "// The names Add Link can offer"),
     slice("edit-actions.js", "function computedInterfaceChoices(", "async function handleLinkModeClick("),
@@ -172,7 +173,7 @@ test("adding proposes the next free eth<N>, confirms and follows the job", async
   const [url, options] = world.log.requests[0];
   assert.equal(url, "/nodes/PC6/interfaces");
   assert.equal(options.method, "POST");
-  assert.deepEqual(JSON.parse(options.body), { name: "eth2", background: true });
+  assert.deepEqual(JSON.parse(options.body), { name: "eth2", background: true, confirm_full_deploy: false });
   assert.deepEqual(world.log.waited, [["j1", "PC6:eth2", "add_interface"]]);
   assert.equal(world.log.loaded, 1);
   assert.deepEqual(world.log.messages, ['Added interface "PC6:eth2".']);
@@ -335,4 +336,52 @@ test("a computed list (no live ports): an extra interface is free and not propos
   assert.equal(byValue.eth1.disabled, false);
   assert.equal(opts.defaultValue, "eth1");
   assert.equal(options.filter((o) => o.label.includes("(new adapter)")).map((o) => o.value).join(), "eth2");
+});
+
+// ---- the deploy guard (core.js: fetchWithDeployGuard) around an interface change ----
+const guardRefusal = (names) => ({
+  ok: false, status: 409,
+  clone() { return this; },
+  json: async () => ({ needs_confirmation: true, would_import: names, message: "m", shared_with: ["other.yml"] }),
+});
+
+test("an add that the deploy guard refuses asks, and repeats with confirm_full_deploy after Proceed", async () => {
+  const answers = [guardRefusal(["PC1", "PC2"]), { ok: true, status: 202, json: async () => ({ job_id: "j1" }) }];
+  const { api, log } = load({
+    fetch: async (url, options) => { log.requests.push([url, options]); return answers.shift(); },
+  });
+  await api.changeInterface("add_interface", "PC6", "eth2");
+  assert.equal(log.requests.length, 2);
+  assert.equal(JSON.parse(log.requests[0][1].body).confirm_full_deploy, false);
+  assert.equal(JSON.parse(log.requests[1][1].body).confirm_full_deploy, true);
+  const [, text, options] = log.confirms.at(-1);
+  assert.match(text, /This also imports 2 VMs on this host: PC1, PC2\./);
+  assert.match(text, /other\.yml/);
+  assert.equal(options.confirmLabel, "Proceed");
+  assert.equal(options.cancelLabel, "Cancel");
+  assert.deepEqual(log.waited, [["j1", "PC6:eth2", "add_interface"]]);
+});
+
+test("a removal that the deploy guard refuses repeats with ?confirm_full_deploy=true", async () => {
+  const answers = [guardRefusal(["PC1"]), { ok: true, status: 202, json: async () => ({ job_id: "j2" }) }];
+  const world = load({
+    fetch: async (url, options) => { world.log.requests.push([url, options]); return answers.shift(); },
+  });
+  await world.api.changeInterface("remove_interface", "PC6", "eth1");
+  assert.ok(!world.log.requests[0][0].includes("confirm_full_deploy"));
+  assert.ok(world.log.requests[1][0].endsWith("?background=true&confirm_full_deploy=true"));
+  assert.match(world.log.confirms.at(-1)[1], /imports 1 VM on this host: PC1\./);
+});
+
+test("Cancel on the deploy guard's question sends nothing more and changes nothing", async () => {
+  const world = load({
+    showConfirm: async () => false,
+    fetch: async (url, options) => { world.log.requests.push([url, options]); return guardRefusal(["PC1"]); },
+  });
+  await world.api.changeInterface("add_interface", "PC6", "eth2");
+  assert.equal(world.log.requests.length, 1);
+  assert.equal(world.log.waited.length, 0);
+  assert.equal(world.log.loaded, 0);
+  assert.equal(world.log.alerts.length, 0);
+  assert.ok(world.log.cleared >= 1);
 });

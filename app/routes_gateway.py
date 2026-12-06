@@ -42,6 +42,7 @@ from fastapi import (
     Depends,
     FastAPI,
     HTTPException,
+    Query,
     Request,
     UploadFile,
 )
@@ -253,7 +254,7 @@ def _pick_backend_page(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ginnungagap - Choose a server</title>
 <link rel="icon" type="image/svg+xml" href="/ginnungagap-mark.svg">
-<link rel="stylesheet" href="/styles.css?v=ginnungagap-84">
+<link rel="stylesheet" href="/styles.css?v=ginnungagap-89">
 <style>
   body {{ display: block; padding: 0 16px; }}
   main.backend-picker {{ display: block; width: 100%; max-width: 640px; margin: 0 auto; padding: 56px 0 40px; }}
@@ -428,7 +429,7 @@ def register(app: FastAPI) -> None:
 
     @app.get("/admin/users")
     def list_users(_admin: AdminUser) -> list[dict[str, Any]]:
-        return users.list_users()
+        return audit_log.with_last_login(users.list_users())
 
     @app.post("/admin/users", status_code=201)
     def create_user(body: CreateUserRequest, _admin: AdminUser) -> dict[str, Any]:
@@ -534,8 +535,35 @@ def register(app: FastAPI) -> None:
         return get_ai_config(_admin)
 
     @app.get("/admin/audit-log")
-    def get_audit_log(_admin: AdminUser) -> list[dict[str, Any]]:
-        return audit_log.recent()
+    def get_audit_log(
+        _admin: AdminUser,
+        limit: Annotated[int, Query(ge=1, le=5000)] = 200,
+        event: str | None = None,
+        username: str | None = None,
+        search: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return audit_log.recent(limit, event=event, username=username, search=search)
+
+    @app.get("/admin/audit-log/events")
+    def get_audit_log_event_names(_admin: AdminUser) -> list[str]:
+        return audit_log.event_names()
+
+    @app.get("/admin/audit-log/download")
+    def download_audit_log(
+        _admin: AdminUser,
+        event: str | None = None,
+        username: str | None = None,
+        search: str | None = None,
+    ) -> Response:
+        # 1_000_000: more than the log ever retains, so a download is the whole matching log
+        events = audit_log.recent(
+            1_000_000, event=event, username=username, search=search
+        )
+        return Response(
+            audit_log.to_csv(events),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="audit-log.csv"'},
+        )
 
     # --- Settings profiles, connections, host-config, OVA templates -----
 

@@ -44,7 +44,7 @@ import websockets
 from fastapi import APIRouter, WebSocket
 from loguru import logger
 
-from app.ws_bridge import MAX_MESSAGE_BYTES, bridge_ws
+from app.ws_bridge import MAX_MESSAGE_BYTES, bridge_ws, clip_reason
 
 router = APIRouter()
 
@@ -70,13 +70,26 @@ def _acquire_ticket(esxi_connection, node_name: str):
     """
     from pyVmomi import vim
 
-    vm = esxi_connection.get_vm(node_name)
+    try:
+        vm = esxi_connection.get_vm(node_name)
+        power_state = None if vm is None else vm.runtime.powerState
+    except Exception as exc:
+        # vCenter not answering / the session expired: a close with a reason, not a dropped socket the viewer can only call "cut"
+        logger.warning(f"Looking up {node_name!r} on ESXi failed: {exc!r}")
+        return _Refusal(1011, f"couldn't read the VM from ESXi: {exc}")
     if vm is None:
         return _Refusal(1008, f"VM {node_name!r} not found on ESXi")
-    if vm.runtime.powerState != vim.VirtualMachine.PowerState.poweredOn:
+    if power_state == vim.VirtualMachine.PowerState.suspended:
+        # Not woken up from here: opening a screen only looks at a VM and must not change its state. Saying what to do
+        # instead of "status: suspended".
         return _Refusal(
             1008,
-            f"VM {node_name!r} must be powered on for a screen (status: {vm.runtime.powerState})",
+            f"VM {node_name!r} is suspended - resume it (power it on), then open the screen",
+        )
+    if power_state != vim.VirtualMachine.PowerState.poweredOn:
+        return _Refusal(
+            1008,
+            f"VM {node_name!r} must be powered on for a screen (status: {power_state})",
         )
     try:
         return vm.AcquireTicket(ticketType="webmks")
@@ -103,7 +116,9 @@ async def vm_screen_proxy(websocket: WebSocket, node_name: str) -> None:
 
     node = app.state.graph.nodes.get(node_name)
     if node is None or node.env != Environment.ON_ESXI:
-        await websocket.close(code=1008, reason=f"no ESXi VM node named {node_name!r}")
+        await websocket.close(
+            code=1008, reason=clip_reason(f"no ESXi VM node named {node_name!r}")
+        )
         return
 
     # vSphere calls block (a round trip to the host each) - in a worker thread, so a reconnecting screen never stalls
@@ -112,7 +127,7 @@ async def vm_screen_proxy(websocket: WebSocket, node_name: str) -> None:
         _acquire_ticket, app.state.esxi_connection, node_name
     )
     if isinstance(outcome, _Refusal):
-        await websocket.close(code=outcome.code, reason=outcome.reason)
+        await websocket.close(code=outcome.code, reason=clip_reason(outcome.reason))
         return
     ticket = outcome
 
@@ -141,7 +156,9 @@ async def vm_screen_proxy(websocket: WebSocket, node_name: str) -> None:
         )
     except Exception as exc:
         logger.warning(f"couldn't reach WebMKS console for {node_name!r}: {exc!r}")
-        await websocket.close(code=1011, reason=f"couldn't reach WebMKS console: {exc}")
+        await websocket.close(
+            code=1011, reason=clip_reason(f"couldn't reach WebMKS console: {exc}")
+        )
         return
 
     await bridge_ws(websocket, upstream, label=f"VM screen proxy for {node_name!r}")

@@ -692,7 +692,78 @@ document.getElementById("find-orphans-btn").addEventListener("click", async () =
   }
 });
 
-function openTerminalWebSocket(session, wsUrl) {
+// Whether a terminal tab's connection has ended (the device restarted, the node was stopped, the serial line was busy):
+// opening that console again then connects anew instead of only switching to the dead tab.
+function terminalConnectionEnded(session) {
+  return !!session.ws && session.ws.readyState === WebSocket.CLOSED;
+}
+
+// ---- terminal fit (pure decisions, no DOM; tests/test_terminal_resize.py runs this block under node) ----
+// How many columns and rows fit into a box of box.width x box.height pixels when one character cell is cell.width x
+// cell.height pixels - null while anything is unknown (a hidden tab has no size yet). Never fewer than 20 x 5 or more
+// than the server accepts (500 x 200).
+function terminalGridFor(box, cell) {
+  if (!box || !cell || !(box.width > 0) || !(box.height > 0) || !(cell.width > 0) || !(cell.height > 0)) return null;
+  return {
+    cols: Math.min(500, Math.max(20, Math.floor(box.width / cell.width))),
+    rows: Math.min(200, Math.max(5, Math.floor(box.height / cell.height))),
+  };
+}
+
+// The message that tells the server the size of the terminal (typing is binary, this is the only text frame), or null
+// when the size did not change since the last one that was sent.
+function terminalResizeMessage(grid, lastSent) {
+  if (!grid) return null;
+  if (lastSent && lastSent.cols === grid.cols && lastSent.rows === grid.rows) return null;
+  return JSON.stringify({ type: "resize", cols: grid.cols, rows: grid.rows });
+}
+
+// "off" in the browser's local storage turns the fitting off (the terminal stays 80 x 24, the old behaviour).
+function terminalFitEnabled(storedValue) {
+  return storedValue !== "off";
+}
+// ---- end terminal fit ----
+
+const TERMINAL_FIT_KEY = "ginnungagap.terminalFit";
+const TERMINAL_SCROLLBAR_PX = 14;
+
+// The size of one character cell xterm.js drew, from its renderer (the same numbers its own fit add-on uses); null when
+// the renderer is not ready yet.
+function terminalCellSize(term) {
+  try {
+    const cell = term._core._renderService.dimensions.css.cell;
+    return cell && cell.width > 0 && cell.height > 0 ? { width: cell.width, height: cell.height } : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+// Makes the terminal as large as its panel allows and tells the server (once per change). Called when the connection
+// opens and whenever the panel changes size.
+function fitTerminalToPanel(session, termHost) {
+  const term = session.term;
+  if (!term) return;
+  const style = getComputedStyle(termHost);
+  const box = {
+    width: termHost.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - TERMINAL_SCROLLBAR_PX,
+    height: termHost.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
+  };
+  const grid = terminalGridFor(box, terminalCellSize(term));
+  if (!grid) return;
+  if (grid.cols !== term.cols || grid.rows !== term.rows) term.resize(grid.cols, grid.rows);
+  const ws = session.ws;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const message = terminalResizeMessage(grid, session.terminalSizeSent);
+  if (message) {
+    ws.send(message);
+    session.terminalSizeSent = grid;
+  }
+}
+
+function openTerminalWebSocket(session, wsUrl, openedText = "connected") {
+  if (session.term) session.term.dispose(); // the terminal of the connection that ended
+  if (session.terminalObserver) session.terminalObserver.disconnect();
+  session.terminalSizeSent = null;
   const termHost = document.createElement("div");
   termHost.className = "session-terminal";
   session.bodyEl.innerHTML = "";
@@ -706,10 +777,34 @@ function openTerminalWebSocket(session, wsUrl) {
   ws.binaryType = "arraybuffer";
   session.ws = ws;
 
-  ws.onopen = () => setSessionStatus(session, "connected", "status-ok");
+  let fitEnabled = true;
+  try {
+    fitEnabled = terminalFitEnabled(localStorage.getItem(TERMINAL_FIT_KEY));
+  } catch (err) {
+    // no local storage: fit stays on
+  }
+  if (fitEnabled) {
+    let timer = null;
+    const refit = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fitTerminalToPanel(session, termHost), 120);
+    };
+    if (typeof ResizeObserver !== "undefined") {
+      session.terminalObserver = new ResizeObserver(refit);
+      session.terminalObserver.observe(termHost);
+    }
+    fitTerminalToPanel(session, termHost);
+  }
+
+  ws.onopen = () => {
+    setSessionStatus(session, openedText, "status-ok");
+    if (fitEnabled) fitTerminalToPanel(session, termHost);
+  };
   ws.onmessage = (event) => { term.write(new Uint8Array(event.data)); };
   ws.onclose = (event) => {
-    setSessionStatus(session, event.reason ? `closed: ${event.reason}` : "closed", "status-bad");
+    const why = event.reason || (event.code === 1006 ? "the connection was cut (network or server gone)" : "");
+    setSessionStatus(session, why ? `closed: ${why}` : "closed", "status-bad");
+    if (session.terminalObserver) session.terminalObserver.disconnect();
   };
   ws.onerror = () => setSessionStatus(session, "error", "status-bad");
 
@@ -731,8 +826,11 @@ function openSerialConsole(nodeName) {
   setSessionStatus(session, "connecting…");
 
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  openTerminalWebSocket(session, `${proto}//${location.host}/ws/serial/${encodeURIComponent(nodeName)}`);
-  session.ws.onopen = () => setSessionStatus(session, "connected - press Enter if the screen stays empty", "status-ok");
+  openTerminalWebSocket(
+    session,
+    `${proto}//${location.host}/ws/serial/${encodeURIComponent(nodeName)}`,
+    "connected - press Enter if the screen stays empty"
+  );
 }
 
 function openConsole(nodeName) {
@@ -740,7 +838,7 @@ function openConsole(nodeName) {
   const session = ensureSessionPanel(id, nodeName, nodeName);
   switchToSession(id);
   surfaceSession(session, !session.kind);
-  if (session.kind) return; // already open or opening - just switched to its tab
+  if (session.kind && !terminalConnectionEnded(session)) return; // already open or opening - just switched to its tab
   session.kind = "terminal";
   setSessionStatus(session, "connecting…");
 
@@ -993,8 +1091,45 @@ function showScreenOverlay(session, state) {
     button.textContent = "Reconnect";
     button.addEventListener("click", () => openVmScreen(session.nodeName));
     box.appendChild(button);
+    if (state.resumable) {
+      // A suspended VM: the screen never wakes it up by itself (looking must not change the VM), but the hint offers it.
+      const resume = document.createElement("button");
+      resume.type = "button";
+      resume.className = "screen-btn screen-resume-btn";
+      resume.textContent = "Resume VM";
+      resume.addEventListener("click", () => resumeSuspendedVm(session, text, resume));
+      box.appendChild(resume);
+    }
   }
   session.screenViewport.appendChild(box);
+}
+
+// The server's reason for a screen that is refused because the VM is suspended (app/vm_screen.py).
+function screenCloseIsSuspended(close) {
+  return !!close && close.code === 1008 && / is suspended /.test(close.reason || "");
+}
+
+// Wakes a suspended VM up through the same call as the node's Start button (ESXi resumes a suspended VM on power-on),
+// then opens the screen. The call returns once the VM runs again.
+async function resumeSuspendedVm(session, textEl, button) {
+  button.disabled = true;
+  textEl.textContent = `Resuming ${session.nodeName}\u2026`;
+  try {
+    const resp = await fetch(`/nodes/${encodeURIComponent(session.nodeName)}/start`, { method: "POST" });
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const body = await resp.json();
+        if (body && body.detail) detail = String(body.detail);
+      } catch (_) { /* no JSON body */ }
+      throw new Error(detail);
+    }
+  } catch (err) {
+    button.disabled = false;
+    textEl.textContent = `Couldn't resume ${session.nodeName}: ${err.message || err}.`;
+    return;
+  }
+  openVmScreen(session.nodeName);
 }
 
 function describeScreenClose(close) {
@@ -1034,7 +1169,11 @@ async function openVmScreen(nodeName, opts) {
   try {
     ({ default: RFB } = await import("/vendor/novnc/core/rfb.js"));
   } catch (err) {
+    // Given up, not "wanted" any more: with screenWanted left set, clicking Screen again only switched to this dead tab and
+    // the viewer could never be loaded again without closing the tab.
+    session.screenWanted = false;
     setSessionStatus(session, `couldn't load screen viewer: ${err}`, "status-bad");
+    showScreenOverlay(session, { final: true, text: `Couldn't load the screen viewer: ${err}.` });
     return;
   }
   if (!session.screenWanted) return; // closed while the module was loading
@@ -1091,7 +1230,7 @@ async function openVmScreen(nodeName, opts) {
     if (delay === null) {
       session.screenWanted = false;
       setSessionStatus(session, `disconnected: ${why}`, "status-bad");
-      showScreenOverlay(session, { final: true, text: `Disconnected: ${why}.` });
+      showScreenOverlay(session, { final: true, text: `Disconnected: ${why}.`, resumable: screenCloseIsSuspended(lastClose) });
       return;
     }
     setSessionStatus(session, `reconnecting (attempt ${session.reconnectAttempts})\u2026`);

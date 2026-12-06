@@ -14,6 +14,8 @@ from src.connections.esxi_connection import ESXiConnection
 from src.settings import Settings
 
 from app import (
+    config_push,
+    console_settings,
     design,
     design_store,
     esxi_session,
@@ -27,6 +29,8 @@ from app import (
     required_settings,
     settings_profiles,
     shared_state,
+    snapshot_expiry,
+    snapshot_settings,
     startup_retry,
     template_health,
     users,
@@ -196,6 +200,9 @@ async def lifespan(app: FastAPI):
     else:
         stored_secrets = []
     ova_templates.initialise(settings_path)
+    config_push.initialise(settings_path)
+    console_settings.initialise(settings_path)
+    snapshot_settings.initialise(settings_path)
     project_selection.initialise(settings_path)
 
     # After initialise_settings, so a settings.yml's own log_file_path
@@ -284,6 +291,10 @@ async def lifespan(app: FastAPI):
         lambda: retry_startup_state(app),
         stop_retry,
     )
+    # Only with `snapshots.auto_expire: true` in the host profile (default off): removes the VM snapshots this app marked
+    # with "keep for N days" once they have expired. See app/snapshot_expiry.py.
+    if snapshot_settings.auto_expire_enabled():
+        snapshot_expiry.start(app, stop_retry)
 
     yield
 

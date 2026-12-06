@@ -40,6 +40,36 @@
 # you - list the port group explicitly.
 incremental_deploy: true
 
+# Config push to ESXi VMs through guest operations. Every guest call costs a fixed ~5 s on a Linux guest, so a push
+# of 50 commands one call each takes minutes. true: consecutive ordinary commands of a LINUX VM run as one script in
+# one call (at most 25 commands per call), the result per command (output, exit code) stays the same; @reboot /
+# @wait-reboot lines stay steps of their own. Default (key left out): false, one call per command.
+# Windows VMs have a switch of their own, batch_guest_ops_windows: true runs consecutive commands of a Windows VM as ONE
+# PowerShell script in one call (at most 25 commands / 8 000 characters of script); independent of batch_guest_ops, default
+# false. Not verified on a real Windows guest yet.
+# Telnet devices (GNS3 nodes): a command counts as failed when its output holds a known error text. Cisco IOS has four
+# such texts always; telnet_error_markers: true adds the ones of VPCS ("Bad command:", "... not reachable") and IOS
+# ("% Unknown command") - default false. telnet_extra_error_markers: more texts (not case-sensitive), needs the switch.
+# config_push:
+#   batch_guest_ops: true
+#   batch_guest_ops_windows: true
+#   telnet_error_markers: true
+#   telnet_extra_error_markers:
+#     - "% Bad IP address"
+
+# Browser consoles of GNS3 nodes. telnet_naws: true tells a device that asks for the window size (Telnet option NAWS) how
+# big the terminal in the browser is, and again whenever the panel is resized; a device that does not ask gets nothing.
+# Default (key left out): false. The browser always fits the terminal to its panel (a browser setting turns that off).
+# console:
+#   telnet_naws: true
+
+# VM snapshots of ESXi VMs (node popup > Snapshots..., Nodes > Snapshot all VMs...). "Keep for N days" at creation writes the
+# line [ginnungagap-expires=<UTC time>] at the end of the snapshot's description. auto_expire: true starts a background sweep
+# (every 15 minutes) that removes exactly the snapshots carrying that line whose time has passed - never a snapshot made
+# elsewhere or without the line. Default (key left out): false, nothing is removed by itself.
+# snapshots:
+#   auto_expire: true
+
 esxi:
   ip: 10.20.20.202
   username: root

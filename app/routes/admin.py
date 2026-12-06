@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Query
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict
 
 from app import ai_snippets, audit_log, log_summary, users
@@ -15,6 +16,9 @@ from app.routes.auth import PreferencesRequest
 AdminUser = Annotated[tuple[str, str], Depends(require_admin)]
 
 AllowedHosts = str | list[str]
+
+# more than the log ever retains, so a download is always the whole matching log
+_DOWNLOAD_LIMIT = 1_000_000
 
 
 class CreateUserRequest(BaseModel):
@@ -66,7 +70,7 @@ def _user_error(exc: Exception) -> HTTPException:
 
 @app.get("/admin/users")
 def list_users(_admin: AdminUser) -> list[dict[str, Any]]:
-    return users.list_users()
+    return audit_log.with_last_login(users.list_users())
 
 
 @app.post("/admin/users", status_code=201)
@@ -167,8 +171,39 @@ def set_ai_config(body: AiConfigRequest, _admin: AdminUser) -> dict[str, bool]:
 
 
 @app.get("/admin/audit-log")
-def get_audit_log(_admin: AdminUser) -> list[dict[str, Any]]:
-    return audit_log.recent()
+def get_audit_log(
+    _admin: AdminUser,
+    limit: Annotated[int, Query(ge=1, le=5000)] = 200,
+    event: str | None = None,
+    username: str | None = None,
+    search: str | None = None,
+) -> list[dict[str, Any]]:
+    """The newest events; optional exact `event` / `username` and a `search` text narrow them down."""
+    return audit_log.recent(limit, event=event, username=username, search=search)
+
+
+@app.get("/admin/audit-log/events")
+def get_audit_log_event_names(_admin: AdminUser) -> list[str]:
+    """Every event name the retained audit log contains (the admin panel's filter list)."""
+    return audit_log.event_names()
+
+
+@app.get("/admin/audit-log/download")
+def download_audit_log(
+    _admin: AdminUser,
+    event: str | None = None,
+    username: str | None = None,
+    search: str | None = None,
+) -> Response:
+    """The retained audit log (matching the same filters) as a CSV file, newest first."""
+    events = audit_log.recent(
+        _DOWNLOAD_LIMIT, event=event, username=username, search=search
+    )
+    return Response(
+        audit_log.to_csv(events),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="audit-log.csv"'},
+    )
 
 
 @app.post("/admin/logs/summarize")

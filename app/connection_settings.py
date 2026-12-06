@@ -15,6 +15,9 @@ from src.settings import Settings
 
 from app import settings_profiles
 
+# The sections of a profile this form edits (config_push, console and snapshots are Igdrasyl's own).
+_SECTIONS = ("esxi", "gns3", "api", "config_push", "console", "snapshots")
+
 # Capture library defaults before lifespan loads a host's settings.
 FIELDS = {
     "esxi.ip": Settings.ESXI.IP,
@@ -34,6 +37,13 @@ FIELDS.update(
         "generate_max_retries": Settings.GENERATE_MAX_RETRIES,
         "esxi.gns3_vm_template_id": None,
         "incremental_deploy": Settings.INCREMENTAL_DEPLOY,
+        # Igdrasyl's own setting, not TopologyBuilder's (app/config_push.py reads it from the profile)
+        "config_push.batch_guest_ops": False,
+        "config_push.batch_guest_ops_windows": False,
+        "config_push.telnet_error_markers": False,
+        "config_push.telnet_extra_error_markers": set(),
+        "console.telnet_naws": False,
+        "snapshots.auto_expire": False,
         **{
             f"esxi.{name}": getattr(Settings.ESXI, name.upper())
             for name in (
@@ -56,6 +66,12 @@ GROUPS = [
         [
             "generate_max_retries",
             "incremental_deploy",
+            "config_push.batch_guest_ops",
+            "config_push.batch_guest_ops_windows",
+            "config_push.telnet_error_markers",
+            "config_push.telnet_extra_error_markers",
+            "console.telnet_naws",
+            "snapshots.auto_expire",
         ],
     ),
     (
@@ -93,6 +109,12 @@ GROUPS = [
 HELP = {
     "generate_max_retries": "Retries after the first unsuccessful generation attempt.",
     "incremental_deploy": "Keep enabled to reuse existing devices. Disabling resets networking and redeploys the topology.",
+    "config_push.batch_guest_ops": "Config push to Linux VMs on ESXi: run consecutive commands in one guest call instead of one call each (about 5 s saved per command). Off by default.",
+    "config_push.batch_guest_ops_windows": "The same for Windows VMs on ESXi, as one PowerShell script per guest call (about 1.5 s saved per command). Off by default.",
+    "config_push.telnet_error_markers": "Config push to Telnet devices (GNS3 nodes): also count the error texts of known device families (Cisco IOS, VPCS) as a failed command. Off by default.",
+    "config_push.telnet_extra_error_markers": "One per line, not case-sensitive. A command whose output contains one of these lines counts as failed; needs the switch above.",
+    "console.telnet_naws": "GNS3 consoles in the browser: tell a device that asks for the window size (Telnet NAWS) how big the terminal is, and again when the panel is resized. Off by default.",
+    "snapshots.auto_expire": 'VM snapshots: remove the snapshots Igdrasyl made with "keep for N days" once those days have passed (checked every 15 minutes). Snapshots made elsewhere are never touched. Off by default.',
     "esxi.delete_unused_vms": "During a full deployment, delete tool-created VMs absent from the new topology.",
     "esxi.gns3_vm_template_id": "OVA resource used to create or recover the GNS3 VM. Templates come from the configured template API.",
     "esxi.ignore_port_groups": "One per line. Include the GNS3 management port group to protect it during full deployments.",
@@ -133,11 +155,10 @@ def effective_defaults():
     try:
         data = yaml.safe_load(path.read_text()) or {}
         if not isinstance(data, dict) or any(
-            not isinstance(data.get(section, {}), dict)
-            for section in ("esxi", "gns3", "api")
+            not isinstance(data.get(section, {}), dict) for section in _SECTIONS
         ):
             raise ValueError(
-                "the file and its esxi, gns3 and api sections must be mappings"
+                "the file and its esxi, gns3, api, config_push, console and snapshots sections must be mappings"
             )
         overrides = {}
         for key in FIELDS:
@@ -177,6 +198,17 @@ def field_string(value):
     return str(value)
 
 
+_LIST_KEYS = (
+    "esxi.ignore_port_groups",
+    "esxi.gns3_vm_mac_range",
+    "config_push.telnet_extra_error_markers",
+)
+# a list field that may be empty
+_OPTIONAL_LISTS = ("esxi.ignore_port_groups", "config_push.telnet_extra_error_markers")
+MAX_EXTRA_MARKERS = 50
+MAX_MARKER_CHARS = 200
+
+
 def schema():
     defaults = effective_defaults()
     return [
@@ -192,7 +224,7 @@ def schema():
                     else "number"
                     if isinstance(FIELDS[key], int)
                     else "list"
-                    if key in ("esxi.ignore_port_groups", "esxi.gns3_vm_mac_range")
+                    if key in _LIST_KEYS
                     else "ova-template"
                     if key == "esxi.gns3_vm_template_id"
                     else "url"
@@ -242,10 +274,11 @@ def read_document(filename):
     except yaml.YAMLError as exc:
         raise ValueError("Profile contains invalid YAML") from exc
     if not isinstance(data, dict) or any(
-        not isinstance(data.get(section, {}), dict)
-        for section in ("esxi", "gns3", "api")
+        not isinstance(data.get(section, {}), dict) for section in _SECTIONS
     ):
-        raise ValueError("Profile and its esxi, gns3 and api sections must be mappings")
+        raise ValueError(
+            "Profile and its esxi, gns3, api, config_push, console and snapshots sections must be mappings"
+        )
     return data
 
 
@@ -269,12 +302,21 @@ def validate_fields(values):
         if key not in FIELDS or not isinstance(value, str):
             raise ValueError(f"Unsupported settings field: {key}")
         value = value.strip()
-        if not value and FIELDS[key] is not None and key != "esxi.ignore_port_groups":
+        if not value and FIELDS[key] is not None and key not in _OPTIONAL_LISTS:
             raise ValueError(f"{key} is required")
         if isinstance(FIELDS[key], bool):
             if value.lower() not in ("true", "false"):
                 raise ValueError(f"{key} must be true or false")
             value = value.lower() == "true"
+        elif key == "config_push.telnet_extra_error_markers":
+            # one per line only: an error text may well contain a comma
+            value = [line.strip() for line in value.splitlines() if line.strip()]
+            if len(value) > MAX_EXTRA_MARKERS:
+                raise ValueError(f"At most {MAX_EXTRA_MARKERS} extra error markers")
+            if any(len(marker) > MAX_MARKER_CHARS for marker in value):
+                raise ValueError(
+                    f"An error marker can have at most {MAX_MARKER_CHARS} characters"
+                )
         elif key in ("esxi.ignore_port_groups", "esxi.gns3_vm_mac_range"):
             value = [
                 part.strip()

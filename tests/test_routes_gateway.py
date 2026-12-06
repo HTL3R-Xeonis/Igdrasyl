@@ -410,6 +410,28 @@ def test_gateway_audit_log_endpoint_is_admin_only(gateway_client, gateway_user_c
     assert events[0]["event"] == "ai_snippet_topics_changed"
 
 
+def test_gateway_audit_log_filters_event_names_and_csv(
+    gateway_client, gateway_user_client
+):
+    gateway_client.put("/admin/ai-config", json={"enabled": True})
+    gateway_client.put("/admin/ai-config", json={"enabled": False})
+    assert gateway_client.get("/admin/audit-log", params={"event": "nope"}).json() == []
+    assert (
+        len(gateway_client.get("/admin/audit-log", params={"search": "True"}).json())
+        == 1
+    )
+    assert gateway_client.get("/admin/audit-log/events").json() == [
+        "ai_snippet_topics_changed"
+    ]
+    csv_resp = gateway_client.get(
+        "/admin/audit-log/download", params={"search": "enabled=False"}
+    )
+    assert csv_resp.headers["content-type"].startswith("text/csv")
+    assert len(csv_resp.text.strip().split("\r\n")) == 2
+    assert gateway_user_client.get("/admin/audit-log/events").status_code == 403
+    assert gateway_user_client.get("/admin/audit-log/download").status_code == 403
+
+
 # --- get_target (app/proxy.py's own GetTarget callback) -----------------
 
 

@@ -32,6 +32,8 @@ from app.config_push import (
 )
 from app.live_lock import exclusive
 
+_start_lock = threading.Lock()
+
 
 class AlreadyRunning(Exception):
     """A config push is already in progress."""
@@ -129,14 +131,39 @@ def start_job(
     """
     if wait_seconds is None:
         wait_seconds = DEFAULT_WAIT_SECONDS
-    existing: PushJob | None = getattr(app.state, "push_job", None)
-    if existing is not None and existing.status == "running":
-        raise AlreadyRunning(f"push job {existing.id} is still running")
+    with _start_lock:
+        # the check and the registration below are one step: two requests arriving together both passed an unguarded
+        # check and both started a push, which is exactly what "only one push at a time" rules out
+        busy = busy_reason(app)
+        if busy is not None:
+            raise AlreadyRunning(busy)
+        return _start_locked(app, devices, wait_seconds, audit_note, verify_target)
+
+
+def running_job(app: FastAPI) -> PushJob | None:
+    """The push job that is running right now, None when there is none."""
+    job: PushJob | None = getattr(app.state, "push_job", None)
+    return job if job is not None and job.status == "running" else None
+
+
+def busy_reason(app: FastAPI) -> str | None:
+    """Why no further push may start (a push job, or a connectivity test - it pushes too), None when one may."""
+    existing = running_job(app)
+    if existing is not None:
+        return f"push job {existing.id} is still running"
     connectivity = getattr(app.state, "connectivity_job", None)
     if connectivity is not None and connectivity.status == "running":
-        raise AlreadyRunning(
-            f"connectivity test {connectivity.id} is still running (it pushes too)"
-        )
+        return f"connectivity test {connectivity.id} is still running (it pushes too)"
+    return None
+
+
+def _start_locked(
+    app: FastAPI,
+    devices: dict[str, Any],
+    wait_seconds: int,
+    audit_note: str,
+    verify_target: Callable[[], None] | None,
+) -> PushJob:
     specs = normalize(devices)
     job = PushJob(
         id=uuid.uuid4().hex,

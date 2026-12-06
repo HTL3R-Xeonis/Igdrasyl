@@ -299,17 +299,25 @@ def open_library_project(project_id: str) -> dict[str, Any]:
         app.state.design = state
     app.state.design_project_id = project_id
     design_store.save(state)
-    _remember_for_this_host(project_id)
-    return {"project": settings_call(project_library.get, project_id)}
+    shared_with = _remember_for_this_host(project_id)
+    return {
+        "project": settings_call(project_library.get, project_id),
+        "shared_with": shared_with,
+    }
 
 
-def _remember_for_this_host(project_id: str) -> None:
-    """The project opened last becomes this host's selection; a failure here never fails the open."""
+def _remember_for_this_host(project_id: str) -> list[str]:
+    """
+    The project opened last becomes this host's selection; a failure here never fails the open. Returns the other hosts that
+    have the same project selected (see project_selection.shared_with), empty when nothing could be remembered.
+    """
     active = os.getenv(SETTINGS_ENV_VAR)
     if not active:
-        return
+        return []
     try:
-        project_selection.remember_opened(Path(active).name, project_id)
+        filename = Path(active).name
+        project_selection.remember_opened(filename, project_id)
+        return project_selection.shared_with(filename, project_id)
     except (
         FileNotFoundError,
         OSError,
@@ -317,6 +325,7 @@ def _remember_for_this_host(project_id: str) -> None:
         settings_profiles.InvalidProfileName,
     ) as exc:
         logger.warning(f"Could not remember the opened project for this host: {exc}")
+        return []
 
 
 class SaveDesignAs(BaseModel):

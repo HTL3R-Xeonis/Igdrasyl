@@ -72,12 +72,16 @@ class AddNodeRequest(BaseModel):
     # meanwhile still finds the node where it was put.
     x: float | None = None
     y: float | None = None
+    # The deploy guard (app/deploy_guard.py): without this the request is refused with 409 {"needs_confirmation": true,
+    # "would_import": [...]} when the deploy would also import VMs this host does not have. true = import them anyway.
+    confirm_full_deploy: bool = False
 
 
 class AddInterfaceRequest(BaseModel):
     name: str
     # true = run the change as a job and answer 202 with its id at once (app/edit_jobs.py), like POST /nodes
     background: bool = False
+    confirm_full_deploy: bool = False  # see AddNodeRequest
 
 
 class AddLinkRequest(BaseModel):
@@ -85,6 +89,7 @@ class AddLinkRequest(BaseModel):
     if1: str
     node2: str
     if2: str
+    confirm_full_deploy: bool = False  # see AddNodeRequest
 
 
 class DrawingsRequest(BaseModel):

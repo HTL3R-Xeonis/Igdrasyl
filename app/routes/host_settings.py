@@ -67,19 +67,36 @@ class ProjectSelectionRequest(BaseModel):
     project_name: str = ""
 
 
+def _with_sharing(filename: str, selection: dict) -> dict:
+    """
+    The selection plus `shared_with`: the other host profiles that have the same project selected. They all use ONE topology
+    file, so a change made through this host changes it for them too, and a deploy through this host imports every VM of it
+    that this host does not have (see app/deploy_guard.py).
+    """
+    return {
+        **selection,
+        "shared_with": settings_call(
+            project_selection.shared_with, filename, selection.get("project_id")
+        ),
+    }
+
+
 @app.get("/settings-profiles/{filename}/project")
 def get_host_project(filename: str):
-    return settings_call(project_selection.get_selection, filename)
+    return _with_sharing(
+        filename, settings_call(project_selection.get_selection, filename)
+    )
 
 
 @app.put("/settings-profiles/{filename}/project")
 def select_host_project(filename: str, body: ProjectSelectionRequest):
-    return settings_call(
+    selection = settings_call(
         project_selection.save_selection,
         filename,
         body.project_name,
         body.project_id,
     )
+    return _with_sharing(filename, selection)
 
 
 @app.get("/host-config/schema")

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ginnungagap - Admin</title>
 <link rel="icon" type="image/svg+xml" href="/ginnungagap-mark.svg">
-<link rel="stylesheet" href="/styles.css?v=ginnungagap-84">
+<link rel="stylesheet" href="/styles.css?v=ginnungagap-89">
 <style>
   /* styles.css lays <body> out for the single-page app (full height, no scrolling) - this page is its own document. */
   body { display: block; height: auto; min-height: 100vh; overflow: auto; }
@@ -119,6 +119,9 @@
   #ap-updates-dialog h2 { margin: 0 0 10px; }
   #ap-updates-plan, #ap-updates-dialog-notes { margin: 0 0 10px; padding-left: 20px; font-size: 13px; }
   #ap-logs-section .toolbar-btn { margin-right: 8px; }
+  #ap-audit-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+  #ap-audit-filters input, #ap-audit-filters select { min-height: 27px; }
+  #ap-audit-filters .toolbar-btn { margin: 0; width: auto; }
   #ap-logs-summary {
     white-space: pre-wrap; margin-top: 12px; padding: 12px; border-radius: 5px;
     background: var(--panel-2); border: 1px solid var(--border); font-family: inherit;
@@ -152,7 +155,7 @@
       <h2 class="ap-panel-title">User accounts</h2>
       <div class="ap-card">
       <table>
-        <thead><tr><th>Username</th><th>Role</th><th>Allowed hosts</th><th title="Ask this account before actions that briefly interrupt running ESXi connections">Warnings</th><th></th></tr></thead>
+        <thead><tr><th>Username</th><th>Role</th><th>Allowed hosts</th><th title="Ask this account before actions that briefly interrupt running ESXi connections">Warnings</th><th>Last sign-in</th><th></th></tr></thead>
         <tbody id="ap-users-body"></tbody>
       </table>
       </div>
@@ -314,6 +317,13 @@
     <section id="ap-audit-section" class="ap-panel" data-panel="audit">
       <h2 class="ap-panel-title">Audit log</h2>
       <div class="ap-card">
+      <form id="ap-audit-filters">
+        <select id="ap-audit-event" aria-label="Event"><option value="">All events</option></select>
+        <input type="text" id="ap-audit-username" placeholder="Username" aria-label="Username" autocomplete="off">
+        <input type="text" id="ap-audit-search" placeholder="Search the text" aria-label="Search the text" autocomplete="off">
+        <button class="toolbar-btn" id="ap-audit-reset" type="button">Clear filters</button>
+        <a class="toolbar-btn" id="ap-audit-export" href="/admin/audit-log/download" download="audit-log.csv">Export CSV</a>
+      </form>
       <div class="ap-scroll">
       <table>
         <thead><tr><th>Time</th><th>Event</th><th>Username</th><th>Detail</th></tr></thead>
@@ -343,12 +353,12 @@
   </div>
 </div>
 <p id="cl-restored" role="status" hidden>Connected again</p>
-<script src="/connection-monitor.js?v=ginnungagap-84"></script>
-<script src="/info-popover.js?v=ginnungagap-84"></script>
-<script src="/admin-nav.js?v=ginnungagap-84"></script>
-<script src="/admin-template-share.js?v=ginnungagap-84"></script>
-<script src="/admin-updates.js?v=ginnungagap-84"></script>
-<script src="/admin-images.js?v=ginnungagap-84"></script>
-<script src="/admin.js?v=ginnungagap-84"></script>
+<script src="/connection-monitor.js?v=ginnungagap-89"></script>
+<script src="/info-popover.js?v=ginnungagap-89"></script>
+<script src="/admin-nav.js?v=ginnungagap-89"></script>
+<script src="/admin-template-share.js?v=ginnungagap-89"></script>
+<script src="/admin-updates.js?v=ginnungagap-89"></script>
+<script src="/admin-images.js?v=ginnungagap-89"></script>
+<script src="/admin.js?v=ginnungagap-89"></script>
 </body>
 </html>

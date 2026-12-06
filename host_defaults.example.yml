@@ -26,3 +26,10 @@ api:
   # ova_base_url: http://10.20.20.181:80
 # generate_max_retries: 3
 # incremental_deploy: true
+# config_push:
+#   batch_guest_ops: false
+#   batch_guest_ops_windows: false
+#   telnet_error_markers: false
+#   telnet_extra_error_markers: []
+# console:
+#   telnet_naws: false

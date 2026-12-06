@@ -23,9 +23,12 @@ one. One JSON object per line: {"ts": <unix time>, "event": ...,
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -69,14 +72,130 @@ def record(event: str, username: str, detail: str = "") -> None:
         logger.warning(f"Failed to write audit log event {event!r}: {exc}")
 
 
-def recent(limit: int = 200) -> list[dict[str, Any]]:
-    """The most recent audit events, newest first. A malformed/partial line is skipped, not fatal."""
-    lines = log_store.read_lines(_path(), limit)
+def _parse(lines: list[str]) -> list[dict[str, Any]]:
     events = []
     for line in lines:
         try:
-            events.append(json.loads(line))
+            event = json.loads(line)
         except (json.JSONDecodeError, TypeError):
             continue
+        if isinstance(event, dict):
+            events.append(event)
+    return events
+
+
+def _matches(
+    entry: dict[str, Any],
+    event: str | None,
+    username: str | None,
+    search: str | None,
+) -> bool:
+    if event and entry.get("event") != event:
+        return False
+    if username and str(entry.get("username", "")).lower() != username.lower():
+        return False
+    if search:
+        needle = search.lower()
+        haystack = " ".join(
+            str(entry.get(key, "")) for key in ("event", "username", "detail")
+        )
+        if needle not in haystack.lower():
+            return False
+    return True
+
+
+def recent(
+    limit: int = 200,
+    *,
+    event: str | None = None,
+    username: str | None = None,
+    search: str | None = None,
+) -> list[dict[str, Any]]:
+    """
+    The most recent audit events, newest first. A malformed/partial line is skipped, not fatal.
+
+    Optional filters (all must match): `event` is the exact event name, `username` the exact
+    user name (case-insensitive), `search` a case-insensitive text that must appear in the
+    event name, user name or detail. The filters apply to the whole retained log, then the
+    newest `limit` matches are returned; without a filter it is the newest `limit` lines, as before.
+    """
+    filtering = bool(event or username or search)
+    events = _parse(log_store.read_lines(_path(), None if filtering else limit))
+    if filtering:
+        events = [e for e in events if _matches(e, event, username, search)][-limit:]
     events.reverse()
     return events
+
+
+def event_names() -> list[str]:
+    """Every distinct event name in the retained log, sorted (what the admin panel's filter offers)."""
+    events = _parse(log_store.read_lines(_path()))
+    return sorted({str(e["event"]) for e in events if e.get("event")})
+
+
+def last_logins() -> dict[str, float]:
+    """Account name (lower case) -> time of its newest successful sign-in in the retained audit log."""
+    latest: dict[str, float] = {}
+    for entry in _parse(log_store.read_lines(_path())):
+        if entry.get("event") != "login_success":
+            continue
+        try:
+            stamp = float(entry["ts"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        name = str(entry.get("username", "")).lower()
+        if name and stamp > latest.get(name, 0.0):
+            latest[name] = stamp
+    return latest
+
+
+def with_last_login(accounts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    The account list with `last_login` (UTC, ISO 8601, to the second) added to every entry - null when the retained
+    audit log holds no sign-in of that account (it is bounded, so an old one may be gone; nothing is stored for this).
+    """
+    latest = last_logins()
+    result = []
+    for account in accounts:
+        stamp = latest.get(str(account.get("username", "")).lower())
+        when = None
+        if stamp is not None:
+            try:
+                when = datetime.fromtimestamp(stamp, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except (OverflowError, OSError, ValueError):
+                when = None
+        result.append({**account, "last_login": when})
+    return result
+
+
+def _csv_cell(value: Any) -> str:
+    """A cell a spreadsheet shows as text: a leading = + - @ (or tab/CR) would otherwise be run as a formula."""
+    text = "" if value is None else str(value)
+    if text[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text
+    return text
+
+
+csv_cell = _csv_cell  # for the other CSV exports (app/push_audit.py)
+
+
+def to_csv(events: list[dict[str, Any]]) -> str:
+    """The events (in the given order) as CSV: UTC time, event, username, detail."""
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\r\n")
+    writer.writerow(["Time (UTC)", "Event", "Username", "Detail"])
+    for entry in events:
+        try:
+            stamp = datetime.fromtimestamp(float(entry.get("ts", 0)), UTC)
+            when = stamp.strftime("%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError, OverflowError, OSError):
+            when = ""
+        writer.writerow(
+            [
+                when,
+                _csv_cell(entry.get("event")),
+                _csv_cell(entry.get("username")),
+                _csv_cell(entry.get("detail")),
+            ]
+        )
+    return out.getvalue()

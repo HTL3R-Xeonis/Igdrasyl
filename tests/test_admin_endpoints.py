@@ -301,3 +301,49 @@ def test_audit_log_endpoint_is_admin_only(client, user_client):
     client.put("/admin/ai-config", json={"enabled": True})
     events = client.get("/admin/audit-log").json()
     assert events[0]["event"] == "ai_snippet_topics_changed"
+
+
+def _audited_events(client):
+    client.put("/admin/ai-config", json={"enabled": True})
+    client.post(
+        "/admin/users",
+        json={"username": "alice", "password": "correct-horse", "role": "user"},
+    )
+    client.post(
+        "/admin/users",
+        json={"username": "carol", "password": "correct-horse", "role": "user"},
+    )
+
+
+def test_audit_log_endpoint_filters_by_event_user_and_text(client):
+    _audited_events(client)
+    created = client.get("/admin/audit-log", params={"event": "user_created"}).json()
+    assert [e["detail"] for e in created] == ["carol", "alice"]
+    assert client.get("/admin/audit-log", params={"search": "CAROL"}).json()[0][
+        "detail"
+    ] == ("carol")
+    by_user = client.get("/admin/audit-log", params={"username": "nobody"}).json()
+    assert by_user == []
+    assert len(client.get("/admin/audit-log", params={"limit": 1}).json()) == 1
+    assert client.get("/admin/audit-log", params={"limit": 0}).status_code == 422
+
+
+def test_audit_log_event_names_endpoint(client, user_client):
+    _audited_events(client)
+    assert client.get("/admin/audit-log/events").json() == [
+        "ai_snippet_topics_changed",
+        "user_created",
+    ]
+    assert user_client.get("/admin/audit-log/events").status_code == 403
+
+
+def test_audit_log_download_is_a_csv_that_honours_the_filters(client, user_client):
+    _audited_events(client)
+    resp = client.get("/admin/audit-log/download", params={"search": "alice"})
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/csv")
+    assert "audit-log.csv" in resp.headers["content-disposition"]
+    lines = resp.text.strip().split("\r\n")
+    assert lines[0] == "Time (UTC),Event,Username,Detail"
+    assert len(lines) == 2 and lines[1].endswith(",user_created,test-admin,alice")
+    assert user_client.get("/admin/audit-log/download").status_code == 403

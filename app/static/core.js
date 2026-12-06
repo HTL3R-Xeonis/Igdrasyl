@@ -510,6 +510,59 @@ async function responseReason(resp) {
   return `HTTP ${resp.status}`;
 }
 
+// ---- Projects shared between hosts, and the deploy guard (app/project_selection.py, app/deploy_guard.py) ----
+// Two host profiles can select the same library project: they then share ONE topology file. A change made through one host
+// changes it for the other, and a live deploy imports every VM of the file that the host does not have yet (2026-12-06: one
+// added node imported seven VMs that only the other host had).
+
+// The notice shown whenever a project turns out to be selected for other hosts too ("" when it is not shared).
+function sharedProjectNotice(hosts) {
+  if (!Array.isArray(hosts) || !hosts.length) return "";
+  return `This project is also selected for host(s) ${hosts.join(", ")}. They share one topology file: a change made here `
+    + "changes it for them too, and deploying it here imports every VM of it that this host does not have.";
+}
+// The short form for the persistent hint next to the project ("" when it is not shared).
+function sharedProjectHint(hosts) {
+  if (!Array.isArray(hosts) || !hosts.length) return "";
+  return `Shared project: also selected for ${hosts.join(", ")}`;
+}
+
+const DEPLOY_GUARD_LIST_LIMIT = 12;
+// The body of the deploy guard's refusal (409 {"needs_confirmation": true, "would_import": [...]}), or null for any other answer.
+async function deployGuardAnswer(resp) {
+  if (!resp || resp.status !== 409) return null;
+  try {
+    const body = await resp.clone().json();
+    return body && body.needs_confirmation === true && Array.isArray(body.would_import) ? body : null;
+  } catch (err) {
+    return null; // not JSON (a proxy's plain text): an ordinary refusal, the caller reads its reason
+  }
+}
+// What the confirmation dialog says: the VMs that would be imported besides the one the user asked for.
+function deployGuardText(body) {
+  const names = body.would_import;
+  const shown = names.slice(0, DEPLOY_GUARD_LIST_LIMIT).join(", ")
+    + (names.length > DEPLOY_GUARD_LIST_LIMIT ? `, and ${names.length - DEPLOY_GUARD_LIST_LIMIT} more` : "");
+  let text = `This also imports ${names.length} VM${names.length === 1 ? "" : "s"} on this host: ${shown}.\n\n`
+    + "The project's topology file lists them, but this host does not have them yet - importing a VM takes minutes and cannot be undone here.";
+  if (Array.isArray(body.shared_with) && body.shared_with.length) {
+    text += `\n\nThe project is also selected for host(s) ${body.shared_with.join(", ")}.`;
+  }
+  return text;
+}
+// Sends a live change that deploys the topology; send(confirmFullDeploy) does the fetch. When the server refuses with the deploy
+// guard's 409 the user is asked (Proceed / Cancel) and the change is sent again with confirm_full_deploy. Resolves the response of
+// the change, or null when the user cancelled. `wrap` lets a caller that has a dialog open put it aside while the question is shown.
+async function fetchWithDeployGuard(send, wrap = (ask) => ask()) {
+  const first = await send(false);
+  const refusal = await deployGuardAnswer(first);
+  if (!refusal) return first;
+  const proceed = await wrap(() => showConfirm(deployGuardText(refusal), {
+    title: "Import more VMs?", confirmLabel: "Proceed", cancelLabel: "Cancel", danger: true,
+  }));
+  return proceed ? send(true) : null;
+}
+
 // GET a JSON document the page can still work without (labels, notes, drawings, the live link list). A failure is reported in
 // the menubar with the reason instead of passing off the fallback as the real, empty answer; resolves {ok, data}, with
 // data = fallback when the read failed.

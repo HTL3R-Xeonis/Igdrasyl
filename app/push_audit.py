@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import threading
@@ -110,3 +112,58 @@ def track(note: str) -> Iterator[list[DeviceResult]]:
         raise
     else:
         record(entries, note)
+
+
+def to_csv(entries: list[dict[str, Any]]) -> str:
+    """
+    The runs (in the given order) as CSV, one row per device of a run: UTC time, run note, run result, device,
+    transport, device result, commands executed, commands given. Like the history itself it holds no commands and no
+    output. A run without any device is one row with empty device cells.
+    """
+    from app.audit_log import csv_cell
+
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\r\n")
+    writer.writerow(
+        [
+            "Time (UTC)",
+            "Run",
+            "Run result",
+            "Device",
+            "Transport",
+            "Device result",
+            "Commands executed",
+            "Commands given",
+        ]
+    )
+    for entry in entries:
+        stamp = str(entry.get("timestamp") or "")
+        try:
+            stamp = (
+                datetime.fromisoformat(stamp)
+                .astimezone(UTC)
+                .strftime("%Y-%m-%d %H:%M:%S")
+            )
+        except ValueError:
+            pass  # not a time: the text as stored
+        head = [stamp, csv_cell(entry.get("note")), csv_cell(entry.get("status"))]
+        devices = entry.get("devices")
+        rows = (
+            [d for d in devices if isinstance(d, dict)]
+            if isinstance(devices, list)
+            else []
+        )
+        if not rows:
+            writer.writerow([*head, "", "", "", "", ""])
+        for device in rows:
+            writer.writerow(
+                [
+                    *head,
+                    csv_cell(device.get("device")),
+                    csv_cell(device.get("transport")),
+                    "ok" if device.get("ok") else "failed",
+                    csv_cell(device.get("executed")),
+                    csv_cell(device.get("total_commands")),
+                ]
+            )
+    return out.getvalue()

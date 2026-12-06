@@ -218,8 +218,72 @@ function updateEditMenu() {
   document.getElementById("edit-paste").disabled = !nodeClipboard;
   document.getElementById("edit-delete").disabled = !hasSelection;
   document.getElementById("edit-select-all").disabled = Object.keys(nodesData).length === 0;
+  updateAlignMenu();
   refreshHistoryState();
 }
+// --- Align / distribute the selected nodes (Edit menu) ---
+
+// New positions for lining up `items` ([{name, x, y}]). "left/right/top/bottom" move every node to the outermost one's
+// coordinate, "hcenter/vmiddle" to the middle of the occupied range, "hdistribute/vdistribute" keep the two outermost nodes
+// where they are and space the rest evenly between them in their current order (three or more). Only nodes that actually
+// move are returned ({name: {x, y}}), so a selection that is already aligned changes nothing and makes no undo step.
+function alignedPositions(items, mode) {
+  const minimum = (key) => Math.min(...items.map((i) => i[key]));
+  const maximum = (key) => Math.max(...items.map((i) => i[key]));
+  const target = {};
+  if (mode === "hdistribute" || mode === "vdistribute") {
+    if (items.length < 3) return {};
+    const key = mode === "hdistribute" ? "x" : "y";
+    const ordered = [...items].sort((a, b) => a[key] - b[key] || a.name.localeCompare(b.name));
+    const first = ordered[0][key];
+    const step = (ordered[ordered.length - 1][key] - first) / (ordered.length - 1);
+    ordered.forEach((item, index) => { target[item.name] = { [key]: Math.round(first + step * index) }; });
+  } else {
+    if (items.length < 2) return {};
+    const value = {
+      left: minimum("x"), right: maximum("x"), hcenter: Math.round((minimum("x") + maximum("x")) / 2),
+      top: minimum("y"), bottom: maximum("y"), vmiddle: Math.round((minimum("y") + maximum("y")) / 2),
+    }[mode];
+    if (value === undefined) return {};
+    const key = ["left", "right", "hcenter"].includes(mode) ? "x" : "y";
+    for (const item of items) target[item.name] = { [key]: value };
+  }
+  const moved = {};
+  for (const item of items) {
+    const next = { x: item.x, y: item.y, ...target[item.name] };
+    if (next.x !== item.x || next.y !== item.y) moved[item.name] = next;
+  }
+  return moved;
+}
+
+function alignSelection(mode) {
+  if (canvasLocked) return;
+  const names = [...selectedNames].filter((n) => nodesData[n]);
+  const moved = alignedPositions(names.map((n) => ({ name: n, x: nodesData[n].x, y: nodesData[n].y })), mode);
+  const movedNames = Object.keys(moved);
+  if (!movedNames.length) {
+    setMenubarMessage("The selected nodes are already in line.");
+    return;
+  }
+  const before = Object.fromEntries(movedNames.map((n) => [n, { x: nodesData[n].x, y: nodesData[n].y }]));
+  for (const n of movedNames) {
+    nodesData[n].x = moved[n].x;
+    nodesData[n].y = moved[n].y;
+    moveNodeShape(n);
+  }
+  commitMove(before, moved);
+}
+
+function updateAlignMenu() {
+  const count = [...selectedNames].filter((n) => nodesData[n]).length;
+  for (const button of document.querySelectorAll("#menu-edit [data-align]")) {
+    button.disabled = count < (button.dataset.align.endsWith("distribute") ? 3 : 2);
+  }
+}
+for (const button of document.querySelectorAll("#menu-edit [data-align]")) {
+  button.addEventListener("click", () => alignSelection(button.dataset.align));
+}
+
 document.querySelector('.menu-btn[data-menu="edit"]').addEventListener("click", updateEditMenu);
 document.getElementById("edit-copy").addEventListener("click", copySelection);
 document.getElementById("edit-paste").addEventListener("click", pasteClipboard);
@@ -334,6 +398,7 @@ const SHORTCUTS = [
   ["Delete, Backspace", "Delete the selected nodes (or the selected drawing)"],
   ["Arrow keys", "Move the selection (Shift = 5x further)"],
   ["Ctrl+F", "Find a node"],
+  ["Edit > Align / Distribute", "Line up two or more selected nodes, or space three or more evenly"],
   ["+  /  -  /  0", "Zoom in / zoom out / fit to nodes"],
   ["Esc", "Cancel the current mode, close popups, clear the selection"],
   ["?", "This list"],
@@ -730,11 +795,15 @@ async function createLink(node1, if1, node2, if2) {
   exitLinkMode();
   if (!designMode) setMenubarMessage(`Adding link ${node1}:${if1} <-> ${node2}:${if2}…`);
   try {
-    const resp = await fetch(apiPath("/links"), {
+    const resp = await fetchWithDeployGuard((confirm_full_deploy) => fetch(apiPath("/links"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ node1, if1, node2, if2 }),
-    });
+      body: JSON.stringify({ node1, if1, node2, if2, confirm_full_deploy }),
+    }));
+    if (resp === null) { // the deploy guard asked and the user said no
+      clearMenubarStatus();
+      return;
+    }
     if (!resp.ok) {
       clearMenubarStatus();
       await showAlert(`Failed to add link: ${await responseReason(resp)}`);
@@ -893,13 +962,17 @@ async function changeInterface(kind, nodeName, interfaceName) {
   setMenubarBusy(`${text.progress(label)} (deploying live, may take a while)…`);
   try {
     const base = `/nodes/${encodeURIComponent(nodeName)}/interfaces`;
-    const resp = adding
-      ? await fetch(base, {
+    const resp = await fetchWithDeployGuard((confirm_full_deploy) => (adding
+      ? fetch(base, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: interfaceName, background: true }),
+        body: JSON.stringify({ name: interfaceName, background: true, confirm_full_deploy }),
       })
-      : await fetch(`${base}/${encodeURIComponent(interfaceName)}?background=true`, { method: "DELETE" });
+      : fetch(`${base}/${encodeURIComponent(interfaceName)}?background=true${confirm_full_deploy ? "&confirm_full_deploy=true" : ""}`, { method: "DELETE" })));
+    if (resp === null) { // the deploy guard asked and the user said no
+      clearMenubarStatus();
+      return;
+    }
     if (!resp.ok) {
       clearMenubarStatus();
       await showAlert(`${text.failed(label)}: ${await responseReason(resp)}`);

@@ -283,11 +283,15 @@ document.getElementById("staging-dialog-review").addEventListener("click", async
   if (!ok) return;
 
   stagingStatus("Applying…");
-  const resp = await fetch("/live/stage/apply", {
+  const resp = await fetchWithDeployGuard((confirm_full_deploy) => fetch("/live/stage/apply", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ confirm: true, review_id: diff.review_id }),
-  });
+    body: JSON.stringify({ confirm: true, review_id: diff.review_id, confirm_full_deploy }),
+  }), withStagingDialogSuspended);
+  if (resp === null) { // the deploy guard asked and the user said no: the staged changes stay as they are
+    stagingStatus("Nothing was applied.");
+    return;
+  }
   const body = await resp.json().catch(() => ({}));
   if (!resp.ok) {
     stagingStatus(body.detail || `Could not apply changes: ${resp.status}`);

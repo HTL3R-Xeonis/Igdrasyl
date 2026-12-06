@@ -34,7 +34,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.websockets import WebSocket
 
 from app import error_pages
-from app.ws_bridge import MAX_MESSAGE_BYTES, bridge_ws
+from app.ws_bridge import MAX_MESSAGE_BYTES, bridge_ws, clip_reason
 
 Target = tuple[str, int]
 # None means "no backend to send this to right now" - the caller decides what that means (pick a
@@ -260,7 +260,13 @@ async def _proxy_websocket(scope, receive, send, target: Target) -> None:
         # Any upstream failure (refused, wrong subprotocol, DNS, ...) must become a clean close,
         # never an unhandled exception here - the upstream is arbitrary and not ours to trust.
         logger.warning(f"proxy: WS {path} couldn't reach upstream {host}:{port}: {exc}")
-        await websocket.close(code=1011)
+        # Accepted first and closed with a reason: closing before the accept is an HTTP 403 handshake failure, which the
+        # browser reports as code 1006 without any text - a console or VM screen could then only say "connection cut".
+        await websocket.accept(subprotocol=subprotocols[0] if subprotocols else None)
+        await websocket.close(
+            code=1011,
+            reason=clip_reason(f"the backend did not take the connection: {exc}"),
+        )
         return
 
     await websocket.accept(subprotocol=upstream.subprotocol)

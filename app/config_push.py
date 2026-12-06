@@ -26,21 +26,105 @@ import base64
 import re
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Literal
 
+import yaml
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 from src.graph.blocks.generic_node import GenericNode
 from src.graph.environment import Environment
 from src.settings import Settings
 
-from app import esxi_serial, push_directives, serial_agent
+from app import (
+    esxi_serial,
+    guest_batch,
+    push_directives,
+    serial_agent,
+    telnet_markers,
+)
 from app.esxi_serial import serial_port_of
 from app.gns3_state import NoLiveProject, compute_load, list_live_nodes
-from app.guest_ops import guest_credentials_for_image, run_command_in_guest
+from app.guest_ops import (
+    _GUEST_OPS_TIMEOUT_SECONDS,
+    command_may_have_run,
+    guest_credentials_for_image,
+    run_command_in_guest,
+    run_powershell_script_in_guest,
+    timed_out,
+)
 
 # (device, commands done, commands total) - lets a long push report its progress.
 ProgressCallback = Callable[[str, int, int], None]
+
+# The `config_push` section of the active host profile (see initialise). Each switch is off unless the profile says true:
+#   batch_guest_ops          Linux guests: consecutive ordinary commands as ONE guest-operations call (app/guest_batch.py)
+#   batch_guest_ops_windows  the same for Windows guests, as a PowerShell script - independent of the Linux switch
+#   telnet_error_markers     GNS3 console devices: a command whose output holds a known error text fails (app/telnet_markers.py)
+#   telnet_extra_error_markers  (a list) more texts for that, for every console device
+_batch_guest_ops = False
+_batch_guest_ops_windows = False
+_telnet_error_markers = False
+_telnet_extra_markers: tuple[str, ...] = ()
+
+
+def _profile_section(settings_path: str | None) -> dict:
+    if not settings_path:
+        return {}
+    try:
+        data = yaml.safe_load(Path(settings_path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError) as exc:
+        # the normal settings loading reports an unreadable profile; the switches just stay off
+        logger.warning(f"config_push settings: profile not readable: {exc}")
+        return {}
+    section = data.get("config_push") if isinstance(data, dict) else None
+    return section if isinstance(section, dict) else {}
+
+
+def _switch(section: dict, key: str) -> bool:
+    if key not in section:
+        return False
+    value = section[key]
+    if not isinstance(value, bool):
+        logger.error(
+            f"config_push.{key} must be true or false, not {value!r}: it stays off"
+        )
+        return False
+    if value:
+        logger.info(f"config push: {key} is on")
+    return value
+
+
+def initialise(settings_path: str | None) -> None:
+    """Reads the `config_push` switches from the host profile; no profile, no key or an invalid value means off."""
+    global _batch_guest_ops, _batch_guest_ops_windows, _telnet_error_markers
+    global _telnet_extra_markers
+    section = _profile_section(settings_path)
+    _batch_guest_ops = _switch(section, "batch_guest_ops")
+    _batch_guest_ops_windows = _switch(section, "batch_guest_ops_windows")
+    _telnet_error_markers = _switch(section, "telnet_error_markers")
+    extras = section.get("telnet_extra_error_markers")
+    if isinstance(extras, list) and all(isinstance(e, str) for e in extras):
+        _telnet_extra_markers = tuple(e.strip() for e in extras if e.strip())
+    else:
+        if extras is not None:
+            logger.error(
+                "config_push.telnet_extra_error_markers must be a list of texts: ignored"
+            )
+        _telnet_extra_markers = ()
+
+
+def batch_guest_ops_enabled() -> bool:
+    return _batch_guest_ops
+
+
+def batch_guest_ops_windows_enabled() -> bool:
+    return _batch_guest_ops_windows
+
+
+def telnet_error_markers_enabled() -> bool:
+    return _telnet_error_markers
+
 
 _NETMIKO_CONNECT_TIMEOUT_SECONDS = 20
 
@@ -71,6 +155,9 @@ _KEPT_TAIL = 50
 _COMPACT_OUTPUT_CHARS = 2000
 
 
+MAX_COMMAND_TIMEOUT_SECONDS = 3600
+
+
 class DeviceSpec(BaseModel):
     """
     One device's push: just a command list, or - to choose the way in - an object.
@@ -85,15 +172,32 @@ class DeviceSpec(BaseModel):
     gets them in global configuration mode (entered before the first command, left again afterwards,
     also after a failure) and a Windows VM runs each one in PowerShell instead of cmd.exe; every other
     device gets them verbatim. Default: verbatim everywhere.
+    command_timeout: guest operations only - the longest wait, in seconds (1 to 3600), for ONE command of the VM to end;
+    unset = 60 seconds. For commands that run long (a package installation, a role setup). A batch of n commands
+    (config_push.batch_guest_ops) waits n times as long. Serial consoles and GNS3 devices have their own limits and
+    ignore it.
     """
 
     commands: list[str]
     continue_on_error: bool = False
     native_shell: bool = False
+    command_timeout: int | None = Field(
+        default=None, ge=1, le=MAX_COMMAND_TIMEOUT_SECONDS
+    )
     via: Literal["auto", "guest_ops", "serial"] = "auto"
     profile: str | None = None
     username: str | None = None
     password: str | None = None
+
+    @model_validator(mode="after")
+    def _login_is_a_pair(self) -> DeviceSpec:
+        # One half alone used to be dropped without a word and the template catalog's account was used instead - the push
+        # then logged in as somebody the operator never named.
+        if (self.username is None) != (self.password is None):
+            raise ValueError(
+                "username and password go together: give both, or neither to use the template catalog's account"
+            )
+        return self
 
 
 DeviceEntry = list[str] | DeviceSpec
@@ -205,6 +309,22 @@ def windows_powershell_command(command: str) -> str:
     )
 
 
+# Commands whose output comes in late and slowly (a ping waits for every reply or timeout): netmiko's default of 2 s without
+# new text ends the read too early, the rest of the output then shows up under the NEXT command - measured live on a VPCS
+# console on 2026-12-06 (the answer of `ping` appeared under `echo done`; with the error markers on, that would have marked
+# the wrong command as failed).
+_SLOW_CONSOLE_COMMANDS = ("ping", "trace", "tracert", "traceroute")
+_SLOW_CONSOLE_LAST_READ_SECONDS = 8.0
+
+
+def _console_read_options(command: str) -> dict[str, float]:
+    """Extra arguments of send_command_timing for a console command: a longer quiet period for ping/trace-like ones."""
+    words = command.split()
+    if words and words[0].lower() in _SLOW_CONSOLE_COMMANDS:
+        return {"last_read": _SLOW_CONSOLE_LAST_READ_SECONDS}
+    return {}
+
+
 def _push_via_netmiko(
     node: GenericNode,
     commands: list[str],
@@ -299,7 +419,9 @@ def _push_via_netmiko(
             in_config_mode = True
         for command in commands:
             try:
-                output = conn.send_command_timing(command)
+                output = conn.send_command_timing(
+                    command, **_console_read_options(command)
+                )
             except ReadTimeout:
                 # The console answered the login but then stopped answering (still booting, or
                 # starved): nothing ran yet = safe to try the whole list again later.
@@ -315,7 +437,29 @@ def _push_via_netmiko(
                 else:
                     not_ready = True
                 break
+            except (OSError, EOFError) as exc:
+                # The telnet session broke half way (node stopped, GNS3 VM restarted). Raised out of here it ended the
+                # device as "unexpected error" and threw away what had already run - the operator could not tell which
+                # commands were applied. The command that was being sent counts as failed: it may or may not have arrived.
+                results.append(
+                    CommandResult(
+                        command=command,
+                        output=f"lost the connection to the console: {exc}",
+                        ok=False,
+                    )
+                )
+                overall_ok = False
+                break
             failed = device_type == "cisco_ios_telnet" and _looks_like_ios_error(output)
+            if not failed and telnet_error_markers_enabled():
+                marker = telnet_markers.looks_like_error(
+                    node.image, output, _telnet_extra_markers
+                )
+                if marker is not None:
+                    failed = True
+                    output = (
+                        f"{output}\n[marked as failed: the output contains {marker!r}]"
+                    )
             results.append(CommandResult(command=command, output=output, ok=not failed))
             if progress is not None:
                 progress(len(results), len(commands))
@@ -333,7 +477,13 @@ def _push_via_netmiko(
                 logger.warning(
                     f"Config push: could not leave configuration mode: {exc}"
                 )
-        conn.disconnect()
+        try:
+            conn.disconnect()
+        except Exception as exc:
+            # the session may be dead already; the results below are what counts
+            logger.debug(
+                f"Config push: closing the console of {node.name} failed: {exc}"
+            )
 
     return _finish(
         node.name,
@@ -466,7 +616,17 @@ def _push_via_guest_ops(
     progress: Callable[[int, int], None] | None = None,
     continue_on_error: bool = False,
     native_shell: bool = False,
+    batch: bool | None = None,
+    command_timeout: int | None = None,
 ) -> DeviceResult:
+    """
+    `batch`: run consecutive ordinary commands of a Linux guest as one guest call each (guest_batch); None = the
+    host profile's `config_push.batch_guest_ops`. `command_timeout`: seconds to wait for one command to end
+    (DeviceSpec.command_timeout); None = 60.
+    """
+    per_command_timeout = (
+        _GUEST_OPS_TIMEOUT_SECONDS if command_timeout is None else command_timeout
+    )
     from pyVmomi import vim
 
     vm = esxi_connection.get_vm(node.name)
@@ -501,7 +661,41 @@ def _push_via_guest_ops(
     results: list[CommandResult] = []
     overall_ok = True
     not_ready = False
-    for command in commands:
+
+    def record(
+        command: str,
+        exit_code: int | None,
+        output: str,
+        is_directive: bool = False,
+        may_be_not_ready: bool = True,
+    ) -> bool:
+        """Adds one command's result; False when the push has to stop here (the old per-command rules)."""
+        nonlocal overall_ok, not_ready
+        ok = exit_code == 0
+        results.append(CommandResult(command=command, output=output, ok=ok))
+        if progress is not None:
+            progress(len(results), len(commands))
+        if ok:
+            return True
+        overall_ok = False
+        # exit_code None = the command could not even be started; for the
+        # very first command that means "guest not ready", nothing was run.
+        not_ready = (
+            may_be_not_ready
+            and not is_directive
+            and exit_code is None
+            and len(results) == 1
+            # a first command that was started and then timed out is NOT "guest not ready": running it again would
+            # repeat something that may still be running
+            and not command_may_have_run(output)
+        )
+        if not_ready:
+            results[0].output = _guest_not_reachable_text(vm, output)
+        # Only a command that ran and returned non-zero may be skipped over.
+        return continue_on_error and not is_directive and exit_code is not None
+
+    def run_one(command: str) -> bool:
+        """One command (or directive) in a guest call of its own; True if the push goes on."""
         directive = push_directives.parse(command)
         if directive is None:
             exit_code, output = run_command_in_guest(
@@ -514,23 +708,127 @@ def _push_via_guest_ops(
                 is_windows,
                 file_manager=file_manager,
                 esxi_host=Settings.ESXI.IP,
+                timeout=command_timeout,
             )
         else:
             exit_code, output = _run_guest_directive(vm, directive)
-        ok = exit_code == 0
-        results.append(CommandResult(command=command, output=output, ok=ok))
-        if progress is not None:
-            progress(len(results), len(commands))
-        if not ok:
-            overall_ok = False
-            # exit_code None = the command could not even be started; for the
-            # very first command that means "guest not ready", nothing was run.
-            not_ready = directive is None and exit_code is None and len(results) == 1
-            if not_ready:
-                results[0].output = _guest_not_reachable_text(vm, output)
-            # Only a command that ran and returned non-zero may be skipped over.
-            if not (continue_on_error and directive is None and exit_code is not None):
-                break
+        return record(command, exit_code, output, is_directive=directive is not None)
+
+    def all_one_by_one(group: list[str]) -> bool:
+        for command in group:
+            if not run_one(command):
+                return False
+        return True
+
+    def run_batch(group: list[str]) -> bool:
+        """
+        Several ordinary commands in ONE guest call (guest_batch); True if the push goes on. Only when it is
+        certain that none of them ran (the call could not start, or the script printed nothing) does a failed
+        batch fall back to one call per command - a command is never run twice.
+        """
+        token = guest_batch.new_token()
+        if is_windows:
+            # a PowerShell script that writes its result into the guest file itself (guest_batch.build_windows_script)
+            exit_code, text = run_powershell_script_in_guest(
+                process_manager,
+                vm,
+                auth,
+                lambda guest_file: guest_batch.build_windows_script(
+                    group, token, guest_file, continue_on_error, native_shell
+                ),
+                file_manager=file_manager,
+                esxi_host=Settings.ESXI.IP,
+                timeout=per_command_timeout * len(group),
+            )
+        else:
+            exit_code, text = run_command_in_guest(
+                process_manager,
+                vm,
+                auth,
+                guest_batch.build_script(group, token, continue_on_error),
+                is_windows,
+                file_manager=file_manager,
+                esxi_host=Settings.ESXI.IP,
+                timeout=per_command_timeout * len(group),
+            )
+        if exit_code is None and not timed_out(text):
+            logger.info(
+                f"{node.name}: the batch of {len(group)} commands could not be started "
+                f"({text[:200]}), running them one by one"
+            )
+            return all_one_by_one(group)
+        if exit_code is None:
+            return record(
+                group[0],
+                None,
+                f"the batch of {len(group)} commands (this is its first): {text}; "
+                "its commands were not repeated",
+                may_be_not_ready=False,
+            )
+        outcome = guest_batch.parse_output(text, token, len(group))
+        if not outcome.started:
+            if text.strip() == f"exit code {exit_code}":
+                # the output could not be fetched: the script may well have run, so it must not run again
+                return record(
+                    group[0],
+                    None,
+                    f"the output of the batch of {len(group)} commands (this is its first) could not "
+                    f"be read from the guest (exit code {exit_code}); its commands may have run "
+                    "and were not repeated",
+                    may_be_not_ready=False,
+                )
+            # the START line is the first thing the script prints: without it nothing of the script ran
+            logger.warning(
+                f"{node.name}: the batch script of {len(group)} commands printed no start marker "
+                f"(exit code {exit_code}, {text[:200]!r}); nothing ran, running them one by one"
+            )
+            return all_one_by_one(group)
+        if outcome.stray:
+            logger.warning(
+                f"{node.name}: unexpected text outside the markers of a batch: {outcome.stray[:5]}"
+            )
+        for command, (output, command_exit) in zip(group, outcome.finished):
+            if not record(
+                command,
+                command_exit,
+                output if output.strip() else f"exit code {command_exit}",
+            ):
+                return False
+        if len(outcome.finished) == len(group):
+            return True
+        # The script ended early without a failure that explains it (a command took the guest down, ...):
+        # the command it was in is reported as failed, the rest is NOT run - it may have run, nobody knows.
+        position = len(outcome.finished)
+        if outcome.unfinished is not None:
+            detail = (
+                f"{outcome.unfinished_output}\n" if outcome.unfinished_output else ""
+            )
+            note = "the batch script ended while this command was running; its result is unknown"
+        else:
+            detail = ""
+            note = "the batch script ended before this command; it may not have run"
+        record(
+            group[position],
+            None,
+            f"{detail}[{note}, the remaining commands were not run]",
+            may_be_not_ready=False,
+        )
+        return False
+
+    # Linux and Windows have a setting each (config_push.batch_guest_ops / batch_guest_ops_windows); an explicit `batch`
+    # decides for the guest at hand.
+    use_batches = (
+        (batch_guest_ops_windows_enabled() if is_windows else batch_guest_ops_enabled())
+        if batch is None
+        else batch
+    )
+    for step in guest_batch.plan(commands, use_batches, windows=is_windows):
+        if step.kind == "batch":
+            go_on = run_batch(step.commands)
+        else:
+            go_on = run_one(step.commands[0])
+        if not go_on:
+            break
 
     return _finish(
         node.name,
@@ -616,9 +914,28 @@ def _push_via_serial(
     except serial_agent.LoginFailed as exc:
         return failed(str(exc))
     except (serial_agent.AgentConnectionError, serial_agent.AgentTimeout) as exc:
-        return failed(str(exc), not_ready=not outcomes)
+        # what ran before the line broke stays in the result (the list is filled as the commands finish) - without it the
+        # operator could not tell which commands were already applied
+        if not outcomes:
+            return failed(str(exc), not_ready=True)
+        return _finish(
+            node.name,
+            "serial",
+            False,
+            _serial_command_results(outcomes),
+            total,
+            error=str(exc),
+        )
 
-    results = [
+    results = _serial_command_results(outcomes)
+    ok = len(results) == total and all(r.ok for r in results)
+    return _finish(node.name, "serial", ok, results, total)
+
+
+def _serial_command_results(
+    outcomes: list[tuple[str, int | None, str]],
+) -> list[CommandResult]:
+    return [
         CommandResult(
             command=command,
             output=output
@@ -628,8 +945,6 @@ def _push_via_serial(
         )
         for command, code, output in outcomes
     ]
-    ok = len(results) == total and all(r.ok for r in results)
-    return _finish(node.name, "serial", ok, results, total)
 
 
 # How long a push waits for a device that is still booting. A router image on a small GNS3 VM can
@@ -714,7 +1029,7 @@ def push_all_waiting(
     push_all that does not give up on devices that are still booting (after a deploy,
     a resume or a power-on): a device that could not be reached at all and ran no
     command (DeviceResult.not_ready) is tried again every `interval_seconds`, up
-    to `wait_seconds`. A device where a command already ran or failed is never
+    to `wait_seconds` (per group: the network devices and the VMs each get that long). A device where a command already ran or failed is never
     repeated - re-sending a half-applied config could do harm.
     Routers, switches and firewalls go first and are waited for; the VMs follow
     only then, because their commands (and the checks in them, e.g. a ping to the
@@ -722,11 +1037,13 @@ def push_all_waiting(
     switch was still booting failed their internet check and had to be repeated.
     `on_waiting(names)` is told which devices are being waited for.
     """
-    deadline = time.monotonic() + wait_seconds
     network, guests = _split_by_kind(devices, app)
     final: dict[str, DeviceResult] = {}
     for group in (network, guests):
         if group:
+            # Each group waits for up to `wait_seconds` from ITS start. One budget for both let a switch that never came
+            # up use all of it, and the VMs after it then got a single try and no waiting at all.
+            deadline = time.monotonic() + wait_seconds
             final.update(
                 _wait_and_push(
                     group,
@@ -929,6 +1246,12 @@ def push_all(
                             )
                         )
                 else:
+                    # only when the device asks for it, so the call stays what it always was for everything else
+                    extra = (
+                        {}
+                        if spec.command_timeout is None
+                        else {"command_timeout": spec.command_timeout}
+                    )
                     results.append(
                         _push_via_guest_ops(
                             node,
@@ -937,6 +1260,7 @@ def push_all(
                             progress,
                             spec.continue_on_error,
                             spec.native_shell,
+                            **extra,
                         )
                     )
             else:

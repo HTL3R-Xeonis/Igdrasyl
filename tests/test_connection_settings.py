@@ -138,7 +138,7 @@ def test_builder_defaults_round_trip_and_create_without_activation(
     fields = {
         field["key"]: field["default"] for group in groups for field in group["fields"]
     }
-    assert len(fields) == 21
+    assert len(fields) == 27
     assert "log_file_path" not in fields
     assert "esxi.gns3_vm_ova_path" not in fields
     assert "esxi.gns3_vm_template_id" in fields

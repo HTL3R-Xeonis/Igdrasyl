@@ -9,11 +9,26 @@ const projectSelectionForm = document.getElementById("project-selection-form");
 const projectPicker = document.getElementById("project-library-picker");
 const projectApply = document.getElementById("project-selection-apply");
 const projectSave = document.getElementById("project-selection-save");
+const projectSharedNotice = document.getElementById("project-selection-shared");
+// The project the dialog last read or saved for this host and the other hosts that have it selected: the notice belongs to that
+// project only, so it is hidden while the picker shows another one.
+let projectSavedId = "";
+let projectSavedSharedWith = [];
 
 function projectBusy(busy) {
   projectLibraryBusy = busy;
   projectSelectionDialog.querySelectorAll("input, select, button").forEach(el => { el.disabled = busy; });
   projectSave.disabled = busy || !projectSelectionLoaded;
+}
+function showProjectSharing() {
+  const shared = projectSavedId && projectPicker.value === projectSavedId ? projectSavedSharedWith : [];
+  projectSharedNotice.textContent = sharedProjectNotice(shared);
+  projectSharedNotice.hidden = !projectSharedNotice.textContent;
+}
+function rememberProjectSharing(selection) {
+  projectSavedId = selection.project_id || "";
+  projectSavedSharedWith = selection.shared_with || [];
+  showProjectSharing();
 }
 function updateProjectDownload() {
   const link = document.getElementById("project-library-download");
@@ -60,6 +75,7 @@ async function openProjectSelection(filename = null) {
   projectSelectionStatus.textContent = "Loading…";
   projectSelectionForm.hidden = true;
   projectApply.hidden = true;
+  rememberProjectSharing({});
   projectSave.hidden = !filename;
   document.getElementById("project-name-label").hidden = !filename;
   document.getElementById("project-selection-help").hidden = !filename;
@@ -70,6 +86,7 @@ async function openProjectSelection(filename = null) {
   try {
     const selection = filename ? await settingsRequest(`/settings-profiles/${encodeURIComponent(filename)}/project`) : {};
     const projectCount = await refreshProjectLibrary(selection.project_id || "");
+    rememberProjectSharing(selection);
     document.getElementById("project-selection-name").value = selection.project_name || "";
     projectSelectionLoaded = true;
     projectSelectionStatus.textContent = projectCount
@@ -88,6 +105,7 @@ document.getElementById("warning-choose-project-btn").addEventListener("click", 
 document.getElementById("open-library-project-btn").addEventListener("click", () => openProjectSelection());
 projectPicker.addEventListener("change", () => {
   updateProjectDownload();
+  showProjectSharing();
   document.getElementById("project-selection-name").value = "";
 });
 document.getElementById("project-selection-form").addEventListener("input", () => { projectApply.hidden = true; });
@@ -117,7 +135,8 @@ document.getElementById("project-selection-form").addEventListener("submit", asy
     project_name: document.getElementById("project-selection-name").value };
   projectBusy(true);
   try {
-    await settingsRequest(`/settings-profiles/${encodeURIComponent(projectSelectionHost)}/project`, { method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload) });
+    const saved = await settingsRequest(`/settings-profiles/${encodeURIComponent(projectSelectionHost)}/project`, { method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload) });
+    rememberProjectSharing(saved);
     projectSelectionStatus.textContent = "Selection saved. Apply / restart to use it. No deployment was started.";
     projectApply.hidden = false;
   } catch (error) { projectSelectionStatus.textContent = error.message; }
@@ -136,7 +155,8 @@ document.getElementById("project-library-open").addEventListener("click", async 
     currentDesignProject = body.project;
     projectSelectionDialog.close();
     await enterDesignMode();
-    setMenubarMessage(`Opened “${currentDesignProject.name}”.`);
+    const notice = sharedProjectNotice(body.shared_with);
+    setMenubarMessage(`Opened “${currentDesignProject.name}”.${notice ? ` ${notice}` : ""}`);
   } catch (error) { projectSelectionStatus.textContent = error.message; }
   finally { projectBusy(false); }
 });

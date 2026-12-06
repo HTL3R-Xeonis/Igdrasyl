@@ -114,6 +114,14 @@ document.addEventListener("click", (evt) => {
   }
 });
 
+// The "Last sign-in" cell: the account's newest successful sign-in in the retained audit log (UTC ISO text from the
+// server), in the browser's own time zone; "-" when the log holds none (it is bounded, an old sign-in may be gone).
+function lastSignInText(iso) {
+  if (typeof iso !== "string" || !iso) return "-";
+  const when = new Date(iso);
+  return Number.isNaN(when.getTime()) ? "-" : when.toLocaleString();
+}
+
 async function loadUsers() {
   const users = await request("/admin/users");
   const body = document.getElementById("ap-users-body");
@@ -167,7 +175,10 @@ async function loadUsers() {
     });
     warningsCell.appendChild(warningsBox);
 
-    row.append(nameCell, roleCell, buildHostsCell(user), warningsCell);
+    const lastSignInCell = document.createElement("td");
+    lastSignInCell.textContent = lastSignInText(user.last_login);
+
+    row.append(nameCell, roleCell, buildHostsCell(user), warningsCell, lastSignInCell);
 
     const actionCell = document.createElement("td");
     const deleteBtn = document.createElement("button");
@@ -317,9 +328,36 @@ summarizeBtn.addEventListener("click", async () => {
   }
 });
 
+// The audit log's filters (event, username, free text) as the query string of /admin/audit-log and of the CSV download.
+function auditFilterQuery() {
+  const params = new URLSearchParams();
+  const event = document.getElementById("ap-audit-event").value;
+  const username = document.getElementById("ap-audit-username").value.trim();
+  const search = document.getElementById("ap-audit-search").value.trim();
+  if (event) params.set("event", event);
+  if (username) params.set("username", username);
+  if (search) params.set("search", search);
+  return params.toString();
+}
+
+// Fills the event list with every event name the log has (kept when it is reloaded, so the chosen one stays chosen).
+async function loadAuditEventNames() {
+  const select = document.getElementById("ap-audit-event");
+  const chosen = select.value;
+  try {
+    const names = await request("/admin/audit-log/events");
+    select.replaceChildren(new Option("All events", ""));
+    for (const name of names) select.appendChild(new Option(name, name));
+    if (names.includes(chosen)) select.value = chosen;
+  } catch (error) {
+    setStatus("ap-audit-status", `The event list could not be read: ${error.message}`, true);
+  }
+}
+
 async function loadAuditLog() {
   try {
-    const events = await request("/admin/audit-log");
+    const query = auditFilterQuery();
+    const events = await request("/admin/audit-log" + (query ? `?${query}` : ""));
     const body = document.getElementById("ap-audit-body");
     body.innerHTML = "";
     for (const event of events) {
@@ -332,11 +370,28 @@ async function loadAuditLog() {
       }
       body.appendChild(row);
     }
-    setStatus("ap-audit-status", events.length ? "" : "No audit events yet.");
+    document.getElementById("ap-audit-export").href = "/admin/audit-log/download" + (query ? `?${query}` : "");
+    setStatus("ap-audit-status", events.length ? "" : query ? "No audit event matches these filters." : "No audit events yet.");
   } catch (error) {
     setStatus("ap-audit-status", error.message, true);
   }
 }
+
+let auditSearchTimer = null;
+document.getElementById("ap-audit-filters").addEventListener("submit", (evt) => evt.preventDefault());
+document.getElementById("ap-audit-event").addEventListener("change", loadAuditLog);
+for (const id of ["ap-audit-username", "ap-audit-search"]) {
+  document.getElementById(id).addEventListener("input", () => {
+    clearTimeout(auditSearchTimer);
+    auditSearchTimer = setTimeout(loadAuditLog, 300);
+  });
+}
+document.getElementById("ap-audit-reset").addEventListener("click", () => {
+  document.getElementById("ap-audit-event").value = "";
+  document.getElementById("ap-audit-username").value = "";
+  document.getElementById("ap-audit-search").value = "";
+  loadAuditLog();
+});
 
 // The component's code name and version (from /health, plain text): "Igdrasyl v1.2.1". The name alone stays if /health fails.
 async function showAbout() {
@@ -359,7 +414,7 @@ async function showAbout() {
     }
     await loadProfiles();
     refreshCreationHostsControls();
-    await Promise.all([loadUsers(), loadAiConfig(), loadAuditLog(), loadTemplateShare(), loadUpdates(), loadImageBuilds()]);
+    await Promise.all([loadUsers(), loadAiConfig(), loadAuditLog(), loadAuditEventNames(), loadTemplateShare(), loadUpdates(), loadImageBuilds()]);
   } catch {
     window.location.href = "/login";
   }

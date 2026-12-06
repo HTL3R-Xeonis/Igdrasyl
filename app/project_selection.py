@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from threading import Lock
 
+from loguru import logger
 from src.settings import Settings
 
 from app import project_library, settings_profiles
@@ -119,3 +120,30 @@ def hosts_using(project_id):
         for filename, selection in _read().items()
         if isinstance(selection, dict) and selection.get("project_id") == project_id
     )
+
+
+def shared_with(filename, project_id):
+    """
+    The other host profiles that have the same library project selected as `filename` does (or is about to select): the
+    project's topology file is one file for all of them, so a change deployed through one host is a change for the others
+    too (a live add-node on one host once imported the VMs that only another host had). Empty without a project.
+    """
+    if not project_id:
+        return []
+    return [host for host in hosts_using(project_id) if host != filename]
+
+
+def shared_with_host(filename):
+    """
+    shared_with() for the project `filename` has selected, for pages that only display it: a missing profile, no selection or
+    an unreadable selection file give an empty list (logged) instead of an error.
+    """
+    if not filename:
+        return []
+    try:
+        return shared_with(filename, _selection_for_name(filename)["project_id"])
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            f"Could not look up which hosts share the project of {filename}: {exc}"
+        )
+        return []

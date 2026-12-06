@@ -6,12 +6,13 @@ from typing import Any
 
 import requests
 from fastapi import HTTPException, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from src.graph.environment import Environment
 
 from app import (
     capture,
+    deploy_guard,
     design,
     edit_jobs,
     esxi_ports,
@@ -20,6 +21,7 @@ from app import (
     lifecycle,
     link_options,
     node_credentials,
+    node_names,
     node_notes,
     template_health,
     topology_write,
@@ -283,6 +285,36 @@ def templates() -> dict[str, Any]:
         raise HTTPException(503, template_health.describe(exc)) from exc
 
 
+@app.exception_handler(deploy_guard.NeedsConfirmation)
+def _deploy_needs_confirmation(_request, exc: deploy_guard.NeedsConfirmation):
+    """The deploy guard's refusal: 409 with the VMs that would be imported (see app/deploy_guard.py)."""
+    return JSONResponse(status_code=409, content=exc.body)
+
+
+@app.get("/deploy-check")
+def deploy_check(adds: str | None = None) -> dict[str, Any]:
+    """
+    Read-only: which ESXi VMs of the topology file this host does not have, i.e. what the next live change that deploys the
+    topology (add node/interface/link, remove interface, apply of staged changes) would import besides the node it adds
+    (`adds`, optional). Same answer the deploy guard bases its 409 on; nothing is changed. `checked` is false (with `reason`)
+    when the host's state could not be read - the guard lets changes through then.
+    """
+    require_live_topology()
+    result = deploy_guard.check(app, [adds] if adds else [])
+    answer: dict[str, Any] = {
+        "checked": result.checked,
+        "needs_confirmation": result.needs_confirmation,
+        "would_import": result.would_import,
+        "missing": result.missing,
+    }
+    if result.reason:
+        answer["reason"] = result.reason
+    if result.needs_confirmation:
+        answer["message"] = deploy_guard.confirmation_message(result.would_import)
+        answer["shared_with"] = deploy_guard.shared_with_active_host()
+    return answer
+
+
 def _ok_with_warnings(warnings: list[str]) -> dict[str, Any]:
     """{"status": "ok"}, plus "warnings" (what the Builder corrected on its own) only when there is something to tell."""
     result: dict[str, Any] = {"status": "ok"}
@@ -303,7 +335,11 @@ def add_node(request: AddNodeRequest, response: Response) -> dict[str, Any]:
     With "background": true the deploy runs as a job (app/edit_jobs.py): the answer is 202 {"job_id", "status"} at once
     (a bad or taken name is still a 400) and GET /node-jobs/{job_id} tells how it went. Without it the request waits for
     the deploy and answers as before - but a gateway or proxy may give up on a long one, so pages use the job.
+
+    The deploy imports every VM of the topology file this host does not have: when that is more than the new node the answer
+    is 409 {"needs_confirmation": true, "would_import": [...], "message"} unless "confirm_full_deploy": true (app/deploy_guard.py).
     """
+    _guard_new_node(request)
     if request.background:
         try:
             position = (
@@ -329,6 +365,24 @@ def add_node(request: AddNodeRequest, response: Response) -> dict[str, Any]:
     return _ok_with_warnings(warnings)
 
 
+def _guard_new_node(request: AddNodeRequest) -> None:
+    """The deploy guard for a new node: the node itself is expected, the rest is not. A bad name is left to the add (400)."""
+    existing = app.state.graph.nodes if app.state.graph is not None else ()
+    try:
+        node_names.validate(request.name, existing)
+    except ValueError:
+        return
+    deploy_guard.enforce(app, [request.name], request.confirm_full_deploy)
+
+
+def _guard_interface_change(name: str, confirmed: bool) -> None:
+    """The deploy guard for an interface change of an ESXi VM; an unknown node or a GNS3 device is left to the change (404/400)."""
+    node = app.state.graph.nodes.get(name)
+    if node is None or node.env != Environment.ON_ESXI:
+        return
+    deploy_guard.enforce(app, (), confirmed)
+
+
 @app.delete("/nodes/{name}")
 def remove_node(name: str) -> dict[str, str]:
     try:
@@ -352,8 +406,12 @@ def add_interface(
 
     With "background": true the deploy runs as a job (kind "add_interface", see app/edit_jobs.py): 202 {"job_id", "status"} at
     once, then GET /node-jobs/{job_id}. Without it the request waits and answers {"status": "ok", "warnings"?}.
+
+    409 {"needs_confirmation": true, ...} unless "confirm_full_deploy": true when the deploy would import VMs this host does
+    not have (the deploy guard, app/deploy_guard.py).
     """
     require_live_topology()
+    _guard_interface_change(name, request.confirm_full_deploy)
     try:
         if request.background:
             job = edit_jobs.start_add_interface(app, name, request.name)
@@ -371,14 +429,20 @@ def add_interface(
 
 @app.delete("/nodes/{name}/interfaces/{interface:path}")
 def remove_interface(
-    name: str, interface: str, response: Response, background: bool = False
+    name: str,
+    interface: str,
+    response: Response,
+    background: bool = False,
+    confirm_full_deploy: bool = False,
 ) -> dict[str, Any]:
     """
     Removes a network adapter of an ESXi VM that no link uses (the Builder deletes the adapter and the entry of the topology
     file). 400 when the interface is unknown, still used by a link (delete the link first), the VM's only one, or the node is no ESXi VM (the name may contain a '/'); 404
     for an unknown node. `?background=true` runs it as a job (kind "remove_interface"), exactly as POST .../interfaces.
+    `?confirm_full_deploy=true` goes through the deploy guard's 409 (see POST /nodes).
     """
     require_live_topology()
+    _guard_interface_change(name, confirm_full_deploy)
     try:
         if background:
             job = edit_jobs.start_remove_interface(app, name, interface)
@@ -437,7 +501,8 @@ def node_job_status(job_id: str) -> dict[str, Any]:
 
 @app.post("/links")
 def add_link(request: AddLinkRequest) -> dict[str, Any]:
-    """Same deploy/disruption caveat as POST /nodes - see there."""
+    """Same deploy/disruption caveat and deploy guard (409, "confirm_full_deploy") as POST /nodes - see there."""
+    deploy_guard.enforce(app, (), request.confirm_full_deploy)
     try:
         warnings = topology_write.add_link(
             app, request.node1, request.if1, request.node2, request.if2

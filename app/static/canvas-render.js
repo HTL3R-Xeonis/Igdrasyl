@@ -415,6 +415,10 @@ function showNodeActions(name, anchor) {
   }
   refreshSerialButton(name, isVM && !designMode);
   refreshInterfaceButtons(name);
+  // Snapshots exist for ESXi VMs only (a GNS3 node has none), and only on the live canvas (vm-snapshots.js)
+  const snapshotsBtn = document.getElementById("selected-snapshots-btn");
+  snapshotsBtn.hidden = !isVM || designMode;
+  snapshotsBtn.onclick = () => openVmSnapshots(name);
   const stopped = status === "stopped" || status === "poweredOff";
   const hasLive = !!live;
 

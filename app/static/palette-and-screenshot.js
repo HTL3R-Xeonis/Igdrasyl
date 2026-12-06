@@ -338,11 +338,15 @@ async function placeNodeAt(point) {
     // Live: the server runs the deploy as a job and saves the position itself when it is done, so leaving this page
     // loses nothing. The design canvas only edits a sketch and answers at once.
     const background = !designMode;
-    const resp = await fetch(apiPath("/nodes"), {
+    const resp = await fetchWithDeployGuard((confirm_full_deploy) => fetch(apiPath("/nodes"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, role, image, background, x: point.x, y: point.y }),
-    });
+      body: JSON.stringify({ name, role, image, background, x: point.x, y: point.y, confirm_full_deploy }),
+    }));
+    if (resp === null) { // the deploy guard asked and the user said no
+      clearMenubarStatus();
+      return;
+    }
     if (!resp.ok) {
       clearMenubarStatus();
       await showAlert(`Failed to add node: ${await responseReason(resp)}`);
@@ -548,6 +552,39 @@ async function exportCanvasSvg() {
   }
 }
 
+// --- Device list (CSV) ---
+
+// One cell of the CSV. A text that starts with = + - @ (or a tab / carriage return) would be run as a formula by a spreadsheet,
+// so it gets a leading apostrophe; quotes, commas and line breaks are quoted the usual way.
+function csvCell(value) {
+  let text = value === null || value === undefined ? "" : String(value);
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+// The topology as a table, one row per device ordered by name: name, role, image, environment, the live status (empty in the design
+// canvas or without live data) and every link as "interface -> peer (peer interface)".
+function deviceListCsv(nodes) {
+  const rows = [["Name", "Role", "Image", "Environment", "Status", "Links"]];
+  const ordered = [...nodes].sort((a, b) => String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
+  for (const node of ordered) {
+    const links = (node.links || []).map((l) => `${l.interface} -> ${l.peer} (${l.peer_interface})`).join("; ");
+    rows.push([node.name, node.role, node.image, node.environment, node.live && node.live.status ? node.live.status : "", links]);
+  }
+  return rows.map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";
+}
+
+function exportDeviceList() {
+  const nodes = Object.values(nodesData);
+  if (!nodes.length) {
+    setMenubarMessage("There are no devices to list yet.");
+    return;
+  }
+  // the byte order mark makes Excel read the file as UTF-8
+  downloadDiagram(new Blob(["\uFEFF", deviceListCsv(nodes)], { type: "text/csv;charset=utf-8" }), "csv");
+}
+
+document.getElementById("export-devices-btn").addEventListener("click", exportDeviceList);
 document.getElementById("take-screenshot-btn").addEventListener("click", () => { takeCanvasScreenshot(); });
 document.getElementById("export-svg-btn").addEventListener("click", () => { exportCanvasSvg(); });
 

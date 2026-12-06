@@ -57,6 +57,7 @@ for _module in (
     "system",
     "admin",
     "live",
+    "vm_snapshots",
     "staging",
     "push",
     "design",

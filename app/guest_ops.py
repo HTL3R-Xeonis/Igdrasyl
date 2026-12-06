@@ -10,6 +10,7 @@ reasoning as app/tcp_bridge.py.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from typing import Any
 
 from loguru import logger
@@ -52,9 +53,13 @@ def guest_credentials_for_image(image: str) -> tuple[str, str] | None:
     return None
 
 
-def wait_for_guest_process(process_manager, vm, auth, pid: int) -> int | None:
-    """Polls until the guest process exits, or returns None on timeout."""
-    deadline = time.monotonic() + _GUEST_OPS_TIMEOUT_SECONDS
+def wait_for_guest_process(
+    process_manager, vm, auth, pid: int, timeout: float | None = None
+) -> int | None:
+    """Polls until the guest process exits, or returns None on timeout (default 60 seconds)."""
+    deadline = time.monotonic() + (
+        _GUEST_OPS_TIMEOUT_SECONDS if timeout is None else timeout
+    )
     while time.monotonic() < deadline:
         procs = process_manager.ListProcessesInGuest(vm, auth, [pid])
         if procs and procs[0].endTime is not None:
@@ -63,13 +68,51 @@ def wait_for_guest_process(process_manager, vm, auth, pid: int) -> int | None:
     return None
 
 
+# run_command_in_guest returns exit code None both for "never started" and for "started, but what became of it is not known".
+# Only the first is safe to run again later; these texts mark the second (see command_may_have_run / timed_out).
+_TIMED_OUT_PREFIX = "timed out after "
+
+
+def _timed_out_text(seconds: float) -> str:
+    return f"{_TIMED_OUT_PREFIX}{seconds:g} s waiting for the command to finish (it may still be running in the guest)"
+
+
+_LOST_GUEST_TEXT = "lost contact with the guest while waiting for the command"
+
+
+def timed_out(output: str) -> bool:
+    """True for the output of a command that was started and did not end in time (whatever the time limit was)."""
+    return output.startswith(_TIMED_OUT_PREFIX)
+
+
+def command_may_have_run(output: str) -> bool:
+    """True for the output of a command that was started and then timed out or lost its guest - not safe to repeat."""
+    return timed_out(output) or output.startswith(_LOST_GUEST_TEXT)
+
+
 _MAX_OUTPUT_CHARS = 20_000
+# The text of a timeout with the default limit (what the tests of the callers use as a stand-in).
+TIMED_OUT_TEXT = _timed_out_text(_GUEST_OPS_TIMEOUT_SECONDS)
 _GUEST_FILE_TRANSFER_TIMEOUT_SECONDS = 20
 
 
 def _quote_for_bash(command: str) -> str:
     """Single-quotes the command for `bash -c`, so quotes/$/spaces in it reach bash untouched."""
     return "'" + command.replace("'", "'\\''") + "'"
+
+
+def _fault_text(exc: Any) -> str:
+    """
+    A vSphere fault in words. str() of a fault is a dump of its fields ("(vim.fault.InvalidGuestLogin) { dynamicType = ...")
+    that says nothing a person can act on; the fault's own name and message do - and a refused guest login says whose
+    login it was.
+    """
+    name = type(exc).__name__
+    message = getattr(exc, "msg", None)
+    text = f"{name}: {message}" if message else name
+    if name.endswith("InvalidGuestLogin"):
+        text += " - the guest refused the template's account (changed password, or the account does not exist in this image)"
+    return text
 
 
 def _read_and_delete_guest_file(
@@ -92,7 +135,11 @@ def _read_and_delete_guest_file(
         )
         response.raise_for_status()
         text = response.content.decode("utf-8", errors="replace")
-    except Exception:
+    except Exception as exc:
+        # not silent: the result then says only "exit code N", and this line says why the real text is missing
+        logger.warning(
+            f"Could not fetch the output {guest_path!r} from the guest: {exc!r}"
+        )
         return None
     finally:
         try:
@@ -101,7 +148,61 @@ def _read_and_delete_guest_file(
             logger.warning(
                 f"Could not delete the transferred file {guest_path!r} in the guest: {exc}"
             )
-    return text[:_MAX_OUTPUT_CHARS]
+    return _keep_the_end(text)
+
+
+def _keep_the_end(text: str) -> str:
+    """
+    At most 20 000 characters, the END of a longer text: what a failing command says (the error, the summary line) comes
+    last - keeping the first characters kept the progress noise and cut exactly that off.
+    """
+    if len(text) <= _MAX_OUTPUT_CHARS:
+        return text
+    omitted = len(text) - _MAX_OUTPUT_CHARS
+    return f"[first {omitted} characters omitted]\n{text[omitted:]}"
+
+
+# powershell.exe is started directly (not through cmd.exe, whose command line stops at 8191 characters) with the script as
+# -EncodedCommand: base64 of UTF-16, 2.67 times the script. CreateProcess takes 32 767 characters in all.
+_POWERSHELL_PATH = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+MAX_ENCODED_SCRIPT_CHARS = 30_000
+
+
+def encode_powershell(script: str) -> str:
+    """The script as the value of powershell -EncodedCommand (base64 of its UTF-16 little-endian bytes)."""
+    import base64
+
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def run_powershell_script_in_guest(
+    process_manager: Any,
+    vm: Any,
+    auth: Any,
+    script_for: Callable[[str], str],
+    *,
+    file_manager: Any,
+    esxi_host: str,
+    timeout: float | None = None,
+) -> tuple[int | None, str]:
+    """
+    Runs a PowerShell script in a Windows guest as ONE guest-operations call and returns (exit code, text) like
+    run_command_in_guest. `script_for(guest_file)` builds the script; it must write everything it wants back into the
+    file `guest_file` itself (UTF-8) - powershell.exe is started directly, so there is no cmd.exe redirect that could
+    capture it - and is fetched and deleted afterwards exactly like any command's output. A script too long for the
+    command line is refused with (None, text) before anything is started.
+    """
+    return run_command_in_guest(
+        process_manager,
+        vm,
+        auth,
+        "",
+        True,
+        file_manager=file_manager,
+        esxi_host=esxi_host,
+        timeout=timeout,
+        powershell_script=script_for,
+    )
 
 
 def run_command_in_guest(
@@ -112,6 +213,8 @@ def run_command_in_guest(
     is_windows: bool,
     file_manager: Any = None,
     esxi_host: str | None = None,
+    timeout: float | None = None,
+    powershell_script: Callable[[str], str] | None = None,
 ) -> tuple[int | None, str]:
     """
     Runs one command to completion via guest-ops, waiting for its exit
@@ -125,7 +228,9 @@ def run_command_in_guest(
     file transfer and deleted again, so the output is the command's real text
     (at most 20 000 characters); if that fails the output is just
     "exit code N". The command is passed to the guest quoted, so it may
-    contain quotes, $variables and pipes.
+    contain quotes, $variables and pipes. `timeout` is the longest wait for the
+    process to end (default 60 seconds); the result of a timeout is
+    (None, <text starting "timed out after">) - the command was started and may still be running.
     """
     import uuid
 
@@ -133,7 +238,22 @@ def run_command_in_guest(
 
     capture = file_manager is not None and esxi_host is not None
     token = uuid.uuid4().hex[:12]
-    if is_windows:
+    if powershell_script is not None:
+        guest_file = f"C:\\Windows\\Temp\\topo-push-{token}.out"
+        encoded = encode_powershell(powershell_script(guest_file))
+        if len(encoded) > MAX_ENCODED_SCRIPT_CHARS:
+            return None, (
+                f"the PowerShell script is too long for one guest call ({len(encoded)} of "
+                f"{MAX_ENCODED_SCRIPT_CHARS} characters once encoded); nothing was started"
+            )
+        spec = vim.vm.guest.ProcessManager.ProgramSpec(
+            programPath=_POWERSHELL_PATH,
+            arguments=(
+                "-NoProfile -NonInteractive -ExecutionPolicy Bypass "
+                f"-OutputFormat Text -EncodedCommand {encoded}"
+            ),
+        )
+    elif is_windows:
         guest_file = f"C:\\Windows\\Temp\\topo-push-{token}.out"
         arguments = (
             f'/c ({command}) > "{guest_file}" 2>&1' if capture else f"/c {command}"
@@ -163,7 +283,7 @@ def run_command_in_guest(
         # "MethodFault")` is False in this pyvmomi version), which is
         # exactly the cryptic error this project's own logs showed
         # instead of a clean "guest ops failed" message.
-        return None, str(exc)
+        return None, _fault_text(exc)
     except Exception as exc:
         # Still a safety net beneath the fix above - any other failure
         # (not a vmodl.MethodFault at all) still returns cleanly rather
@@ -171,9 +291,19 @@ def run_command_in_guest(
         # (None, reason), never raises" contract.
         return None, f"{type(exc).__name__}: {exc}"
 
-    exit_code = wait_for_guest_process(process_manager, vm, auth, pid)
+    try:
+        exit_code = wait_for_guest_process(process_manager, vm, auth, pid, timeout)
+    except Exception as exc:
+        # The guest went away while the command ran - typically the command itself restarted it (`reboot`, a role
+        # installation). Raised out of here it ended the device as "unexpected error" and dropped every result before it.
+        return None, (
+            f"{_LOST_GUEST_TEXT} ({type(exc).__name__}: {exc}); the command may have restarted the guest - "
+            "put @wait-reboot after a command that does"
+        )
     if exit_code is None:
-        return None, "timed out waiting for exit"
+        return None, _timed_out_text(
+            _GUEST_OPS_TIMEOUT_SECONDS if timeout is None else timeout
+        )
     if capture:
         text = _read_and_delete_guest_file(
             file_manager, vm, auth, guest_file, esxi_host

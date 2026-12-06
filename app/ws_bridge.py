@@ -26,6 +26,35 @@ MAX_MESSAGE_BYTES = 64 * 2**20
 # Close codes that mean "the other side hung up normally" - anything else is logged as a warning (see bridge_ws).
 _NORMAL_CLOSE_CODES = (None, 1000, 1001, 1005)
 
+# A WebSocket close frame carries at most 123 bytes of reason (RFC 6455); a longer one makes the browser drop the whole close
+# (it then sees code 1006 and no reason at all).
+_MAX_CLOSE_REASON_BYTES = 123
+
+
+def clip_reason(reason: str | None) -> str:
+    """The text cut so it fits a close frame (on a character boundary, so no half-written UTF-8 sequence)."""
+    return (
+        (reason or "")
+        .encode("utf-8")[:_MAX_CLOSE_REASON_BYTES]
+        .decode("utf-8", "ignore")
+    )
+
+
+def _forwardable_close(code: int | None, reason: str | None) -> tuple[int, str]:
+    """
+    The close the browser gets when the upstream hung up: the upstream's own code and reason when a close frame can carry
+    them (a VM screen refused with 1008 "must be powered on" has to arrive as that - the viewer stops retrying on it and
+    shows the reason - not as a plain 1000), 1011 when the upstream just vanished (1006/1015 cannot be sent on).
+    """
+    if code is None or code == 1005:
+        return 1000, ""
+    if code in (1006, 1015):
+        return 1011, "the connection to the upstream was lost"
+    if not (1000 <= code <= 1014 and code != 1004 or 3000 <= code <= 4999):
+        return 1011, "the upstream closed the connection with an unusable code"
+    return code, clip_reason(reason)
+
+
 # Swallowed silently when a pump task ends with one of these - they're the
 # expected shape of "the other side hung up", not a real failure worth
 # logging. Mirrors app/tcp_bridge.py's own _EXPECTED_PUMP_EXCEPTIONS.
@@ -90,7 +119,8 @@ async def bridge_ws(
             )
     finally:
         await upstream.close()
+        code, reason = _forwardable_close(upstream.close_code, upstream.close_reason)
         try:
-            await websocket.close()
+            await websocket.close(code=code, reason=reason)
         except RuntimeError:
             pass  # already closed

@@ -12,6 +12,7 @@ from app import (
     log_store,
     logging_setup,
     logs,
+    project_selection,
     public_text,
     template_health,
 )
@@ -41,6 +42,8 @@ def health() -> dict[str, Any]:
         "gns3_project_id": app.state.project_id,
         "warning": public_text.redact_paths(app.state.startup_warning),
         "incremental_deploy": Settings.INCREMENTAL_DEPLOY,
+        # the other host profiles that have this host's project selected (one shared topology file), for the page's hint
+        "shared_with": project_selection.shared_with_host(active_host_filename()),
     }
 
 

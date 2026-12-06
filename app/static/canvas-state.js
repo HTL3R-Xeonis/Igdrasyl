@@ -344,6 +344,17 @@ const DESIGN_HEALTH_STUB = {
   incremental_deploy: true,
 };
 
+// The persistent hint that the project of this host is selected for other hosts too (health.shared_with): a short badge in the
+// menubar and the full notice in the Info menu. Both are hidden for a project that only this host uses.
+function showSharedProjectHint(hosts) {
+  const badge = document.getElementById("project-shared-hint");
+  badge.textContent = sharedProjectHint(hosts);
+  badge.hidden = !badge.textContent;
+  const line = document.getElementById("project-shared-line");
+  line.textContent = sharedProjectNotice(hosts);
+  line.hidden = !line.textContent;
+}
+
 // Nodes whose VM or GNS3 node does not exist (never deployed, deleted on ESXi) are named as soon as the canvas shows them, not
 // only when a start runs into the error. Said once per set of nodes, so the periodic reload does not repeat it.
 let lastMissingInstancesNotice = "";
@@ -389,6 +400,7 @@ async function loadCanvas() {
       : health.esxi_ip
         ? `${health.gns3_project_name} @ ${health.esxi_ip}`
         : health.gns3_project_name;
+    showSharedProjectHint(designMode ? [] : health.shared_with);
     setWarningBanner(health.warning || "", { retryable: !designMode, chooseProject: !designMode && !!health.esxi_ip && !health.gns3_project_name, deployable: designMode ? null : health.deployable_project, held: designMode ? null : health.held_project, gns3Vm: designMode ? null : health.gns3_vm });
     incrementalDeploy = health.incremental_deploy !== false;
     if (!designMode) {
