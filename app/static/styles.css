@@ -2019,6 +2019,9 @@ input:focus, select:focus, textarea:focus {
    their size; the space between the parts grows with the height of the window and the footer links sit at the bottom. */
 #landing-view {
   box-sizing: border-box;
+  /* The body is a fixed-height flex column: without this the page shrinks to the window height and the footer links
+     overflow past its bottom edge instead of the page growing and scrolling. */
+  flex-shrink: 0;
   padding-top: clamp(24px, 7vh, 80px);
   padding-bottom: clamp(48px, 9vh, 96px);
 }
@@ -2028,6 +2031,12 @@ input:focus, select:focus, textarea:focus {
 .landing-section-label { margin-top: clamp(24px, 9vh, 100px); }
 #landing-actions-grid { gap: clamp(10px, 2vh, 20px); }
 #landing-footer-links { margin-top: auto; padding-top: clamp(32px, 6vh, 64px); }
+
+/* Menu bar message (setMenubarMessage): takes the space left of the other header items and shows at most two lines, the
+   full text stays in the title attribute - a long list of node names must not run over the menu bar and the panels below. */
+#menubar-status { flex: 1 1 0; min-width: 0; margin-right: 12px; }
+#menubar-status > span { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.25; }
+#menubar-status > button { flex-shrink: 0; }
 
 /* ===== Connection lost (app/static/connection-monitor.js, error_pages.unavailable_html) - no hover styling on purpose ===== */
 #connection-lost {

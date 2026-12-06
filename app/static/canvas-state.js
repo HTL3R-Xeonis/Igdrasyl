@@ -369,7 +369,8 @@ function announceMissingInstances(nodesResult, health) {
   if (key === lastMissingInstancesNotice) return;
   lastMissingInstancesNotice = key;
   if (missing.length) {
-    setMenubarMessage(`No instance on ESXi or GNS3 yet: ${missing.join(", ")}. Deploy the topology to create them - starting them would fail.`);
+    const shown = missing.length > 6 ? `${missing.slice(0, 6).join(", ")} and ${missing.length - 6} more` : missing.join(", ");
+    setMenubarMessage(`No instance on ESXi or GNS3 yet: ${shown}. Deploy the topology to create them - starting them would fail.`);
   }
 }
 

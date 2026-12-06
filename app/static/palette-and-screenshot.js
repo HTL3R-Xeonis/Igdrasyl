@@ -653,6 +653,7 @@ function setMenubarMessage(text, opts = {}) {
   if (text) {
     const label = document.createElement("span");
     label.textContent = text;
+    label.title = text; // the menu bar shows at most two lines of it
     // A small x clears the message - nothing else does, until the next one replaces it.
     const close = document.createElement("button");
     close.type = "button";
